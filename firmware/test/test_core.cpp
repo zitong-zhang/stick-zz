@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "core/utf8.h"
 #include "core/textwrap.h"
 #include "core/bitmap_text.h"
+#include "core/lineframer.h"
 
 static int fails = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); ++fails; } } while (0)
@@ -106,9 +108,23 @@ void test_bitmap_draw() {
     CHECK(bitmap_text::draw("", 9, 0, put) == 9);           // 空串不动
 }
 
+void test_lineframer() {
+    lineframer::LineFramer f;
+    auto feed = [&](const char* s) { return f.feed(reinterpret_cast<const uint8_t*>(s), strlen(s)); };
+    auto a = feed("{\"t\":\"ptt\",\"v\":\"do");          // 半条消息，还没换行
+    CHECK(a.empty());
+    auto b = feed("wn\"}\n{\"t\":\"x\"}\n{\"t\"");
+    CHECK(b.size() == 2);
+    CHECK(b[0] == "{\"t\":\"ptt\",\"v\":\"down\"}");
+    CHECK(b[1] == "{\"t\":\"x\"}");
+    auto cs = lineframer::chunks("abcdef", 4);
+    CHECK(cs.size() == 2 && cs[0] == "abcd" && cs[1] == "ef\n");
+}
+
 int main() {
     test_utf8();
     test_textwrap();
+    test_lineframer();
     test_bitmap_find();
     test_bitmap_glyph();
     test_bitmap_draw();

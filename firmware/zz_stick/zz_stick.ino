@@ -1,10 +1,32 @@
 #include <M5Unified.h>
+#include <ArduinoJson.h>
 #include "src/assets/font_cn_12.h"
 #include "src/assets/muyu_wav.h"
+#include "src/ble_link.h"
 #include "src/core/bitmap_text.h"
 
 const uint8_t kVolume = 190;          // 木鱼声的音量。电池供电时不要超过 75%（约 191），再大会重启
 const uint8_t kBeepVolume = 96;       // 开机提示音的音量。提示音是 1200Hz 的纯音，小喇叭对它很敏感，不用这么响
+
+// 蓝牙：收到 Mac 发来的一行，打到串口，再原样包在 echo 里发回去。联调用，Task 8 会换成小程序
+void onBleLine(std::string line) {
+  Serial.printf("BLE recv: %s\n", line.c_str());
+  JsonDocument echo;
+  echo["t"] = "echo";
+  JsonDocument received;
+  if (deserializeJson(received, line) == DeserializationError::Ok) {
+    echo["raw"].to<JsonVariant>().set(received.as<JsonVariantConst>());   // 是 JSON 就原样放进去
+  } else {
+    echo["raw"] = line;                                                    // 不是就当成一个字符串
+  }
+  std::string out;
+  serializeJson(echo, out);
+  ble_link::sendLine(out);
+}
+
+void onBleConn(bool is_connected) {
+  Serial.printf("BLE %s\n", is_connected ? "connected" : "disconnected");
+}
 
 void setup() {
   auto cfg = M5.config();
@@ -34,6 +56,9 @@ void setup() {
   M5.Speaker.begin();
   M5.Speaker.setVolume(kVolume);
   Serial.printf("IMU enabled=%d type=%d\n", M5.Imu.isEnabled(), (int)M5.Imu.getType());
+
+  ble_link::begin("zz-stick", onBleLine, onBleConn);
+  Serial.println("BLE advertising");
 }
 
 void loop() {
@@ -65,5 +90,6 @@ void loop() {
     M5.Imu.getAccelData(&ax, &ay, &az);
     Serial.printf("IMU %.2f %.2f %.2f\n", ax, ay, az);
   }
+  ble_link::loop();
   delay(10);
 }
