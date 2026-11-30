@@ -1,0 +1,6 @@
+tools/
+firmware/zz_stick/build/
+firmware/test/build/
+mac/zz-stick-bridge/.build/
+*.swp
+.DS_Store
