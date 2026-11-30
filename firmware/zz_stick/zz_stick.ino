@@ -1,6 +1,10 @@
 #include <M5Unified.h>
 #include "src/assets/font_cn_12.h"
+#include "src/assets/muyu_wav.h"
 #include "src/core/bitmap_text.h"
+
+const uint8_t kVolume = 190;          // 木鱼声的音量。电池供电时不要超过 75%（约 191），再大会重启
+const uint8_t kBeepVolume = 96;       // 开机提示音的音量。提示音是 1200Hz 的纯音，小喇叭对它很敏感，不用这么响
 
 void setup() {
   auto cfg = M5.config();
@@ -26,11 +30,30 @@ void setup() {
     });
     Serial.printf("LINE %d ends at x=%d\n", i + 1, end_x);
   }
+
+  M5.Speaker.begin();
+  M5.Speaker.setVolume(kVolume);
 }
 
 void loop() {
   M5.update();
-  if (M5.BtnA.wasPressed()) Serial.println("KEY1 down");
+
+  // 开机提示音。扬声器（ES8311）刚上电时还出不了声，紧跟着 begin() 播是听不到的，所以等 1 秒再响。
+  // 响度不用跟着木鱼声走：先把主音量调过去，等它播完再调回来
+  static bool greeted = false;
+  if (!greeted && millis() >= 1000) {
+    greeted = true;
+    M5.Speaker.setVolume(kBeepVolume);
+    M5.Speaker.tone(1200, 60);
+    delay(120);
+    M5.Speaker.setVolume(kVolume);
+    Serial.println("BEEP");
+  }
+
+  if (M5.BtnA.wasPressed()) {
+    Serial.println("KEY1 down");
+    M5.Speaker.playWav(kMuyuWav, kMuyuWavLen);   // 不打断上一声，连按时一声叠一声
+  }
   if (M5.BtnA.wasReleased()) Serial.println("KEY1 up");
   if (M5.BtnB.wasPressed()) Serial.println("KEY2 down");
   delay(10);
