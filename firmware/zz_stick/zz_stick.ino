@@ -33,6 +33,7 @@ void setup() {
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(kVolume);
+  Serial.printf("IMU enabled=%d type=%d\n", M5.Imu.isEnabled(), (int)M5.Imu.getType());
 }
 
 void loop() {
@@ -56,5 +57,13 @@ void loop() {
   }
   if (M5.BtnA.wasReleased()) Serial.println("KEY1 up");
   if (M5.BtnB.wasPressed()) Serial.println("KEY2 down");
+
+  static uint32_t last_imu = 0;
+  if (millis() - last_imu >= 500) {   // 每 500 毫秒打一次加速度读数（单位 g，静止时指向物理上方）
+    last_imu = millis();
+    float ax, ay, az;
+    M5.Imu.getAccelData(&ax, &ay, &az);
+    Serial.printf("IMU %.2f %.2f %.2f\n", ax, ay, az);
+  }
   delay(10);
 }
