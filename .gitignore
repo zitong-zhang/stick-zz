@@ -1,6 +1,11 @@
-tools/
+# 仓库根下的 tools/（arduino-cli 等）。必须带前导斜杠，否则 firmware/tools/ 下的脚本也会被忽略
+/tools/
+# build.sh 用 --output-dir 导出的产物
+firmware/build/
+# arduino-cli 1.6.0 在 sketch 目录下自己生成的构建目录
 firmware/zz_stick/build/
 firmware/test/build/
 mac/zz-stick-bridge/.build/
+__pycache__/
 *.swp
 .DS_Store
