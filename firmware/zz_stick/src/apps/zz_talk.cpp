@@ -25,20 +25,25 @@ namespace {
 
 std::string g_phase = "idle";   // idle / recording / transcribing / thinking，由 Mac 发来
 bool g_zzOnline = true;         // 管家在不在。还没收到消息之前先当它在
+bool g_zzBusy = false;         // 管家正在忙别的（电脑上正说着话）。这时候说话可以，但要排队
 bool g_linkUp = false;          // 蓝牙能不能收发
 bool g_held = false;            // 正在按住说话：已经开始录音了，松开时要发 ptt up
 bool g_entered = false;         // 进入之后才画屏：切换过来时，名字要先显示 800 毫秒
 std::string g_warn;             // 最近一条提示，例如“没听清”。显示 3 秒
 uint32_t g_warnUntil = 0;
-uint32_t g_phaseSince = 0;      // 进入当前状态的时刻。转写、思考超过一定时间没有新消息，就回到就绪
+uint32_t g_lastFromMac = 0;     // 最后一次收到 Mac 发来的任何消息的时刻。转写、思考的时候这么久没收到，就当 Mac 那头没有响应
 std::string g_summary;          // 一句话摘要
 std::vector<std::string> g_lines;   // 正文折好的一行一行
 textscroll::Scroller g_scroll;  // 正文区显示到哪儿了
 textpress::Press g_key;         // K1 是短按还是长按
 
 constexpr uint32_t kHoldMillis = 500;     // K1 按住这么久才算要说话
-constexpr uint32_t kWaitMillis = 15000;   // 转写、思考这么久还没有新消息，就当 Mac 那头没有响应
-
+// 转写、思考的时候，这么久没有收到 Mac 发来的任何消息，就当那边没有响应，回到就绪。
+// 这是给“蓝牙还连着、桥却卡死了”兜底的。桥的进程如果直接挂了，蓝牙连接会跟着断，那走的是另一条路，马上就恢复。
+// 必须比桥的保活间隔（60 秒）长：管家处理一件长的事可能要好几分钟，这期间桥只在保活的时候发消息，
+// 两条保活之间有 60 秒的空档。2026-12-01 端到端的时候，15 秒的窗口就在这个空档里误触发过一次，
+// 把“管家还没回完”当成了“没有回应”
+constexpr uint32_t kWaitMillis = 90000;
 constexpr int kSummaryY = ui::kLineHeight * 1;                         // 第 2 行
 constexpr int kBodyY = ui::kLineHeight * 2;                            // 第 3 行起
 constexpr int kBodyRows = (ui::kHeight - kBodyY) / ui::kLineHeight;    // 正文有几行，是 6
@@ -54,6 +59,7 @@ const char* statusText() {
     if (g_phase == "recording") return "录音中";
     if (g_phase == "transcribing") return "转写中";
     if (g_phase == "thinking") return "思考中";
+    if (g_zzBusy) return "管家忙";
     return "就绪";
 }
 
@@ -63,6 +69,7 @@ uint16_t statusColor() {
     if (g_phase == "recording") return TFT_RED;
     if (g_phase == "transcribing") return TFT_YELLOW;
     if (g_phase == "thinking") return TFT_BLUE;
+    if (g_zzBusy) return TFT_YELLOW;
     return TFT_GREEN;
 }
 
@@ -117,6 +124,7 @@ void enter() {
     ensureCanvas();
     g_entered = true;
     g_linkUp = ble_link::connected();
+    g_lastFromMac = millis();
     g_warn.clear();
     draw();
 }
@@ -137,13 +145,14 @@ void tick(uint32_t now) {
     if (g_key.tick(now, kHoldMillis) == textpress::Event::hold && canTalk()) {
         g_held = true;
         g_phase = "recording";
-        g_phaseSince = now;
+        g_lastFromMac = now;
         g_warn.clear();
         draw();
         sendMessage("ptt", "down");
     }
     // 转写、思考要等 Mac 发来新的状态才会往前走。桥没在跑的话就会一直停在这里，所以加个超时
-    if ((g_phase == "transcribing" || g_phase == "thinking") && now - g_phaseSince >= kWaitMillis) {
+    if ((g_phase == "transcribing" || g_phase == "thinking") && now - g_lastFromMac >= kWaitMillis) {
+        Serial.println("no answer from Mac, back to idle");
         g_phase = "idle";
         g_warn = "没有收到回应";
         g_warnUntil = now + 3000;
@@ -165,7 +174,7 @@ void key1(bool down) {
             if (!g_held) return;          // 按了很久，但那时候不能说话，没有开始录音
             g_held = false;
             g_phase = "transcribing";
-            g_phaseSince = millis();
+            g_lastFromMac = millis();
             draw();
             sendMessage("ptt", "up");
             break;
@@ -180,14 +189,16 @@ void key1(bool down) {
 bool busy() { return g_phase == "recording"; }
 
 void message(JsonObject obj) {
+    g_lastFromMac = millis();      // Mac 还在发消息来，说明桥在跑
     const char* type = obj["t"] | "";
     const char* value = obj["v"] | "";
     if (strcmp(type, "phase") == 0) {
         g_phase = value;
-        g_phaseSince = millis();
         g_warn.clear();
     } else if (strcmp(type, "zz") == 0) {
         g_zzOnline = strcmp(value, "online") == 0;
+    } else if (strcmp(type, "busy") == 0) {
+        g_zzBusy = obj["v"] | false;
     } else if (strcmp(type, "warn") == 0) {
         g_warn = obj["text"] | "";
         g_warnUntil = millis() + 3000;
