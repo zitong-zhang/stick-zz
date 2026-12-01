@@ -2,7 +2,8 @@ import Foundation
 import ZZStickCore
 
 /// `--run`：把设备和管家连起来的那部分。
-/// 一轮对话怎么推进在 BridgeState 里（纯逻辑，有自测）。这里只管外围：替设备去跑 zz-voice、看着管家、定时保活
+/// 一轮对话怎么推进在 BridgeState 里（纯逻辑，有自测）。
+/// 这里只管外围：替设备去跑 zz-voice、看着管家、把管家的回复送到设备上、定时保活
 final class Runner {
     // 由 launchd 启动的时候 PATH 很短，所以一律写绝对路径
     static let voice = "/Users/yiyi/.local/bin/zz-voice"
@@ -10,6 +11,10 @@ final class Runner {
     static let session = "zz"                  // 管家所在的 tmux 会话
     static let busyMark = "esc to interrupt"   // 管家忙着的时候，它画面最后一行上的字样
     static let keepAliveEvery: TimeInterval = 60
+    /// 管家每轮回复结束时，zz-reply-sink（管家的 Stop hook）把摘要和正文写进这个文件
+    static let replyFile = "/tmp/zz-last-reply.json"
+    /// 设备刚连上、或者重新连上的时候，屏幕上还没有回复。这么久以内的最近一条会重发一遍，不然重启一下设备就回看不了了
+    static let replyResendWithin: TimeInterval = 30 * 60
 
     private let central: Central
     private var state = BridgeState()
@@ -17,6 +22,9 @@ final class Runner {
     private var lastBusy: Bool?
     private var lastKeepAlive = Date.distantPast
     private var timer: Timer?
+    private var ticks: UInt64 = 0                 // 定时器每半秒跳一次；看管家、保活是隔一次做一回，也就是每秒一回
+    private var lastReplyTs: Double?              // 已经读过、发过的最新一条回复的时间戳
+    private var lastReply: Reply?                 // 最近读过的一条，留着设备重新连上时重发
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -29,10 +37,45 @@ final class Runner {
         central.onMessage = { [weak self] in self?.deviceSent($0) }
         central.onReady = { [weak self] in self?.deviceReady() }
         central.onLost = { [weak self] in self?.deviceLost() }
+        // 桥刚启动的时候，文件里可能还留着上一次的回复。那是以前的，不主动发；只记下来，设备连上时再发
+        lastReply = readReply()
+        lastReplyTs = lastReply?.ts
     }
 
     func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.everySecond() }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.everyHalfSecond() }
+    }
+
+    private func everyHalfSecond() {
+        ticks &+= 1
+        if ticks % 2 == 1 { everySecond() }
+        checkReplyFile()
+    }
+
+    // MARK: - 管家的回复
+
+    private struct Reply {
+        let ts: Double
+        let summary: String
+        let body: String
+        var message: Message { .reply(summary: summary, body: body) }
+    }
+
+    private func readReply() -> Reply? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: Self.replyFile)),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let ts = object["ts"] as? Double else { return nil }
+        return Reply(ts: ts, summary: object["summary"] as? String ?? "", body: object["body"] as? String ?? "")
+    }
+
+    /// zz-reply-sink 写文件是“先写旁边、再改名”，所以这里不会读到半个文件；读不到就是还没有
+    private func checkReplyFile() {
+        guard let reply = readReply(), reply.ts != lastReplyTs else { return }
+        lastReplyTs = reply.ts
+        lastReply = reply
+        // 正文最多 600 字（zz-reply-sink 截的），整条消息两三千字节，设备那头一行最多收 4KB
+        log("管家的回复：\(reply.summary)")
+        central.send(encode(reply.message))
     }
 
     // MARK: - 设备那边
@@ -54,6 +97,10 @@ final class Runner {
         lastBusy = nil
         lastKeepAlive = .distantPast
         tell(state.reset())
+        // 最近的一条回复还算新的话再发一遍：设备重启过，或者断开又连上了，它屏幕上现在是空的
+        if let last = lastReply, Date().timeIntervalSince1970 - last.ts < Self.replyResendWithin {
+            central.send(encode(last.message))
+        }
     }
 
     private func deviceLost() {
