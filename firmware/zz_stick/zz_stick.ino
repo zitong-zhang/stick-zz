@@ -1,31 +1,59 @@
 #include <M5Unified.h>
 #include <ArduinoJson.h>
-#include "src/assets/font_cn_12.h"
-#include "src/assets/muyu_wav.h"
+#include "src/apps/app.h"
 #include "src/ble_link.h"
-#include "src/core/bitmap_text.h"
+#include "src/ui.h"
 
-const uint8_t kVolume = 190;          // 木鱼声的音量。电池供电时不要超过 75%（约 191），再大会重启
-const uint8_t kBeepVolume = 96;       // 开机提示音的音量。提示音是 1200Hz 的纯音，小喇叭对它很敏感，不用这么响
+// 小程序注册表，按 K2 切换的顺序排。开机进第一个
+App* const kApps[] = {&zzTalk, &muyuApp, &sandApp};
+const int kAppCount = sizeof(kApps) / sizeof(kApps[0]);
 
-// 蓝牙：收到 Mac 发来的一行，打到串口，再原样包在 echo 里发回去。联调用，Task 8 会换成小程序
+const uint8_t kVolume = 190;           // 木鱼声的音量。电池供电时不要超过 75%（约 191），再大会重启
+const uint8_t kBeepVolume = 96;        // 开机提示音的音量。提示音是 1200Hz 的纯音，小喇叭对它很敏感，不用这么响
+constexpr uint32_t kNameMillis = 800;  // 切换小程序时，名字显示多久
+
+int g_current = 0;                     // 当前是第几个小程序
+bool g_showingName = true;             // 名字还在屏幕上，小程序还没进入
+uint32_t g_nameUntil = 0;
+
+// 清屏，把小程序的名字放大一倍放在正中
+void showName() {
+  const App* app = kApps[g_current];
+  M5.Display.fillScreen(TFT_BLACK);
+  ui::text(app->name, (ui::kWidth - ui::textWidth(app->name, 2)) / 2,
+           (ui::kHeight - ui::kGlyphHeight * 2) / 2, TFT_WHITE, 2);
+  g_showingName = true;
+  g_nameUntil = millis() + kNameMillis;
+  Serial.printf("APP %s\n", app->id);
+  sendMessage("app", app->id);   // 告诉 Mac 现在是哪个小程序。没连上时发不出去，连上的那一刻会再发一次
+}
+
+// K2：切到下一个小程序
+void switchToNext() {
+  if (kApps[g_current]->onExit) kApps[g_current]->onExit();
+  g_current = (g_current + 1) % kAppCount;
+  showName();
+}
+
+// 收到 Mac 的一行：拆成 JSON 交给当前小程序。小程序不关心的类型在这里处理
 void onBleLine(std::string line) {
-  Serial.printf("BLE recv: %s\n", line.c_str());
-  JsonDocument echo;
-  echo["t"] = "echo";
-  JsonDocument received;
-  if (deserializeJson(received, line) == DeserializationError::Ok) {
-    echo["raw"].to<JsonVariant>().set(received.as<JsonVariantConst>());   // 是 JSON 就原样放进去
-  } else {
-    echo["raw"] = line;                                                    // 不是就当成一个字符串
-  }
-  std::string out;
-  serializeJson(echo, out);
-  ble_link::sendLine(out);
+  JsonDocument doc;
+  if (deserializeJson(doc, line) != DeserializationError::Ok) return;   // 不是 JSON 的行丢掉
+  JsonObject obj = doc.as<JsonObject>();
+  Serial.printf("recv %s\n", line.c_str());
+  if (strcmp(obj["t"] | "", "ping") == 0) sendMessage("pong");
+  if (kApps[g_current]->onMessage) kApps[g_current]->onMessage(obj);
 }
 
 void onBleConn(bool is_connected) {
   Serial.printf("BLE %s\n", is_connected ? "connected" : "disconnected");
+  if (is_connected) sendMessage("app", kApps[g_current]->id);   // 刚连上，告诉 Mac 现在是哪个小程序
+  // 蓝牙的连接状态不是 Mac 发来的消息，小程序却需要知道它（屏幕上要显示“未连接”），
+  // 所以在这里自己拼一条内部的，交给当前小程序。类型名用 link，Mac 不会发这种类型
+  JsonDocument doc;
+  doc["t"] = "link";
+  doc["v"] = is_connected ? "connected" : "disconnected";
+  if (kApps[g_current]->onMessage) kApps[g_current]->onMessage(doc.as<JsonObject>());
 }
 
 void setup() {
@@ -34,31 +62,15 @@ void setup() {
   cfg.clear_display = true;
   M5.begin(cfg);
   M5.Display.setRotation(1);          // 横屏 240x135
-  M5.Display.setTextSize(2);
-  M5.Display.setCursor(0, 0);
-  M5.Display.println("zz-stick boot");
   Serial.println("BOOT ok");
-
-  // 12 像素的点阵字，一行一行画在开机提示下面；最后一行正好 20 个汉字，用来看整行的宽度
-  const char* lines[] = {
-      "你好，管家。汇报项目",
-      "zz-stick 0123456789 ABC xyz",
-      "今天“收到”，明天——再说·12:30",
-      "的一是在不了有和人这中大为上个国我以要他",
-  };
-  for (int i = 0; i < 4; ++i) {
-    int end_x = bitmap_text::draw(lines[i], 0, 24 + i * 16, [](int x, int y, bool on) {
-      M5.Display.drawPixel(x, y, on ? TFT_WHITE : TFT_BLACK);
-    });
-    Serial.printf("LINE %d ends at x=%d\n", i + 1, end_x);
-  }
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(kVolume);
-  Serial.printf("IMU enabled=%d type=%d\n", M5.Imu.isEnabled(), (int)M5.Imu.getType());
 
   ble_link::begin("zz-stick", onBleLine, onBleConn);
   Serial.println("BLE advertising");
+
+  showName();                         // 开机进第一个小程序
 }
 
 void loop() {
@@ -76,20 +88,20 @@ void loop() {
     Serial.println("BEEP");
   }
 
-  if (M5.BtnA.wasPressed()) {
-    Serial.println("KEY1 down");
-    M5.Speaker.playWav(kMuyuWav, kMuyuWavLen);   // 不打断上一声，连按时一声叠一声
-  }
-  if (M5.BtnA.wasReleased()) Serial.println("KEY1 up");
-  if (M5.BtnB.wasPressed()) Serial.println("KEY2 down");
+  ble_link::loop();                   // 收到的消息、连接状态，都是在这里转给上面的两个回调的
 
-  static uint32_t last_imu = 0;
-  if (millis() - last_imu >= 500) {   // 每 500 毫秒打一次加速度读数（单位 g，静止时指向物理上方）
-    last_imu = millis();
-    float ax, ay, az;
-    M5.Imu.getAccelData(&ax, &ay, &az);
-    Serial.printf("IMU %.2f %.2f %.2f\n", ax, ay, az);
+  if (g_showingName) {                // 名字还没显示够时间。这期间的按键不交给小程序，免得它还没进入就被操作
+    if (millis() >= g_nameUntil) {
+      g_showingName = false;
+      if (kApps[g_current]->onEnter) kApps[g_current]->onEnter();
+    }
+  } else {
+    App* app = kApps[g_current];
+    if (app->onLoop) app->onLoop(millis());
+    if (M5.BtnA.wasPressed() && app->onKey1) app->onKey1(true);
+    if (M5.BtnA.wasReleased() && app->onKey1) app->onKey1(false);
+    // K2 切换下一个小程序。小程序说自己正忙的时候（zz 对讲在录音）不切
+    if (M5.BtnB.wasPressed() && !(app->isBusy && app->isBusy())) switchToNext();
   }
-  ble_link::loop();
   delay(10);
 }

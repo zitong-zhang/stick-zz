@@ -106,6 +106,10 @@ void test_bitmap_draw() {
     CHECK(x == 3 + 6 + 6 + 12);                             // 光标依次往后推
     inside(3, x, 4, 16);
     CHECK(bitmap_text::draw("", 9, 0, put) == 9);           // 空串不动
+    CHECK(bitmap_text::width("") == 0);                     // 宽度：ASCII 6 列，其余 12 列
+    CHECK(bitmap_text::width("ab") == 12);
+    CHECK(bitmap_text::width("ab中") == 24);
+    CHECK(bitmap_text::width("\xF0\x9F\x98\x80") == 12);    // 不在字库里的也按 12 列算，和画方框时一致
 }
 
 void test_lineframer() {

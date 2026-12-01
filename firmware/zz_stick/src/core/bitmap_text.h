@@ -20,6 +20,14 @@ inline int find(const uint32_t* cps, uint16_t n, uint32_t cp) {
     return -1;
 }
 
+// 这行字画出来占多少列：ASCII 6 列，其余 12 列。要在屏幕上居中时，用它来算起点的 x
+inline int width(const std::string& text) {
+    int w = 0;
+    const char* p = text.c_str();
+    while (*p) w += kAsciiCols * utf8::width(utf8::next(p));
+    return w;
+}
+
 // 画一个字。g 指向它的 18 字节：每 3 字节是相邻两行，各 12 位，高位在左。只画左边 cols 列。
 template <typename Put>
 inline void glyph(const uint8_t* g, int cols, int x, int y, Put put) {

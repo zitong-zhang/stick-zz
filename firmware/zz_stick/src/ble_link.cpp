@@ -30,23 +30,24 @@ lineframer::LineFramer g_framer;             // 只在协议栈的任务里用
 // 下面四样：协议栈的任务里写，主循环里读，所以用锁保护
 std::mutex g_mutex;
 std::deque<std::string> g_lines;
-bool g_connected = false;
-bool g_subscribed = false;                   // 对方订阅了通知，通知才送得到
+bool g_subscribed = false;                   // 对方订阅了通知，通知才送得到。没订阅之前发出去的都会丢
 uint16_t g_mtu = 23;                         // 和对方协商出来的值。没连接时按协议规定的最小值算
 
 bool g_reported = false;                     // 上一次告诉上层的连接状态，只在主循环里用
 
+// 对上层来说的“已连接”：连上了，并且对方已经订阅了通知，也就是这时候发出去的东西才送得到。
+// 连上之后到订阅之前有一秒左右的空档，这段时间里发给对方的通知会丢
+bool readyLocked() { return g_subscribed; }
+
 class ServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer*, NimBLEConnInfo& connInfo) override {
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_connected = true;
     g_mtu = connInfo.getMTU();
   }
 
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
     {
       std::lock_guard<std::mutex> lock(g_mutex);
-      g_connected = false;
       g_subscribed = false;
       g_mtu = 23;
     }
@@ -115,7 +116,7 @@ void begin(const char* device_name, std::function<void(std::string)> on_line,
 
 bool connected() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return g_connected;
+  return readyLocked();
 }
 
 void sendLine(const std::string& line) {
@@ -139,7 +140,7 @@ void loop() {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     lines.swap(g_lines);
-    now = g_connected;
+    now = readyLocked();
   }
   for (auto& line : lines) {
     if (g_onLine) g_onLine(line);
