@@ -21,6 +21,10 @@ extern App sandApp;
 extern App* const kApps[];               // 按 K2 切换的顺序排
 extern const int kAppCount;
 
+// Mac 最近一次告诉的日期，形如 2026-12-01。桥每分钟发一次 time，主循环记在这里；还没收到过是空的。
+// 消息只交给当前的小程序，电子木鱼要知道日期，可它不一定正在前台，所以由主循环统一记
+extern std::string g_today;
+
 // 发一条 {"t":类型} 或者 {"t":类型,"v":值} 给 Mac
 inline void sendMessage(const char* type, const char* value = nullptr) {
     JsonDocument doc;

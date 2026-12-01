@@ -7,9 +7,11 @@
 #include "core/utf8.h"
 #include "core/textwrap.h"
 #include "core/bitmap_text.h"
+#include "core/daycount.h"
 #include "core/lineframer.h"
 #include "core/press.h"
 #include "core/textscroll.h"
+#include "core/muyu_art.h"
 
 static int fails = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); ++fails; } } while (0)
@@ -226,12 +228,74 @@ void test_press() {
     CHECK(p.tick(wrap + 500u, 500) == textpress::Event::hold);
 }
 
+// 一块只会记账的画布：记下画到过的最靠边的四个地方
+struct BoundedCanvas {
+    int minX = 1 << 30, minY = 1 << 30, maxX = -(1 << 30), maxY = -(1 << 30);
+    void touch(int x, int y) {
+        minX = std::min(minX, x);
+        minY = std::min(minY, y);
+        maxX = std::max(maxX, x);
+        maxY = std::max(maxY, y);
+    }
+    void fillEllipse(int x, int y, int rx, int ry, uint16_t) { touch(x - rx, y - ry); touch(x + rx, y + ry); }
+    void fillCircle(int x, int y, int r, uint16_t) { touch(x - r, y - r); touch(x + r, y + r); }
+};
+
+void test_daycount() {
+    daycount::Counter c;
+    c.setToday("2026-11-30");
+    c.bump(); c.bump();
+    CHECK(c.total == 2 && c.today == 2);
+    c.setToday("2026-11-30");
+    CHECK(c.today == 2);                      // 同一天不清零
+    c.setToday("2026-12-01");
+    CHECK(c.today == 0 && c.total == 2);      // 跨天清零，总计保留
+
+    // 还不知道是哪天的时候就敲了：等 Mac 告诉日期，那几下就算那一天的，不清零
+    daycount::Counter d;
+    d.bump(); d.bump(); d.bump();
+    d.setToday("2026-12-01");
+    CHECK(d.today == 3 && d.total == 3 && d.date == "2026-12-01");
+    d.setToday("");                           // 空的日期不理：不会把今天敲的清掉
+    CHECK(d.today == 3 && d.date == "2026-12-01");
+    d.setToday("2026-12-02");
+    CHECK(d.today == 0 && d.total == 3);
+}
+
+void test_save_throttle() {
+    daycount::SaveThrottle s;
+    CHECK(!s.pending() && !s.timeToSave(5000));           // 还没敲过，不用存
+    s.changed(1000);
+    CHECK(s.pending());
+    CHECK(!s.timeToSave(2999) && s.timeToSave(3000));     // 敲完 2 秒
+    s.changed(2500);                                      // 2 秒还没到又敲了：从这一次重新数
+    CHECK(!s.timeToSave(4499) && s.timeToSave(4500));
+    s.saved();
+    CHECK(!s.pending() && !s.timeToSave(99999));          // 存过之后不再催，直到下一次有变化
+    const uint32_t wrap = 0xFFFFFF00u;                    // millis() 大约 49 天回绕一次
+    s.changed(wrap);
+    CHECK(!s.timeToSave(wrap + 1999u) && s.timeToSave(wrap + 2000u));
+}
+
+void test_muyu_art() {
+    // 平时的样子和敲下去的样子，都得画在留给木鱼的那一块区域里，不能伸到右边的计数上去
+    for (bool struck : {false, true}) {
+        BoundedCanvas c;
+        muyu_art::drawFish(c, struck);
+        CHECK(c.minX >= 0 && c.minY >= 0);
+        CHECK(c.maxX < muyu_art::kFishWidth && c.maxY < muyu_art::kFishHeight);
+    }
+}
+
 int main() {
     test_utf8();
     test_textwrap();
     test_textwrap_display();
     test_textscroll();
     test_press();
+    test_daycount();
+    test_save_throttle();
+    test_muyu_art();
     test_lineframer();
     test_bitmap_find();
     test_bitmap_glyph();

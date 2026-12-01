@@ -13,6 +13,7 @@ const uint8_t kBeepVolume = 96;        // 开机提示音的音量。提示音�
 constexpr uint32_t kNameMillis = 800;  // 切换小程序时，名字显示多久
 
 int g_current = 0;                     // 当前是第几个小程序
+std::string g_today;                   // Mac 最近一次告诉的日期。声明在 app.h
 bool g_showingName = true;             // 名字还在屏幕上，小程序还没进入
 uint32_t g_nameUntil = 0;
 
@@ -48,6 +49,11 @@ void onBleLine(std::string line) {
     Serial.printf("recv %s（%d 字节）\n", obj["t"] | "", static_cast<int>(line.size()));
   }
   if (strcmp(obj["t"] | "", "ping") == 0) sendMessage("pong");
+  // 桥每分钟发一次 time，带着日期。记下来给要用日期的小程序（电子木鱼），不管它那时在不在前台
+  if (strcmp(obj["t"] | "", "time") == 0) {
+    const char* date = obj["date"] | "";
+    if (*date) g_today = date;
+  }
   if (kApps[g_current]->onMessage) kApps[g_current]->onMessage(obj);
 }
 

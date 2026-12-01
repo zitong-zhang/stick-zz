@@ -18,8 +18,9 @@ constexpr int kCols = kWidth / 6;        // 一行放多少个显示宽度：汉
 int textWidth(const std::string& text, int scale = 1);
 // 画一行字到屏幕上，只画字上的点，不擦底下原有的内容
 void text(const std::string& text, int x, int y, uint16_t color, int scale = 1);
-// 画一行字到指定的目标上：可以是屏幕（M5.Display），也可以是一块内存画布（lgfx::v1::LGFX_Sprite）
-void text(lgfx::v1::LGFXBase& target, const std::string& text, int x, int y, uint16_t color);
+// 画一行字到指定的目标上：可以是屏幕（M5.Display），也可以是一块内存画布（lgfx::v1::LGFX_Sprite）。
+// scale 是放大倍数
+void text(lgfx::v1::LGFXBase& target, const std::string& text, int x, int y, uint16_t color, int scale = 1);
 // 擦成黑色
 void clear(int x, int y, int width, int height);
 }  // namespace ui
