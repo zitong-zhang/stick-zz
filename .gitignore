@@ -6,6 +6,8 @@ firmware/build/
 firmware/zz_stick/build/
 firmware/test/build/
 mac/zz-stick-bridge/.build/
+# install.sh 拷进去的那份可执行文件
+mac/zz-stick-bridge/bin/
 __pycache__/
 *.swp
 .DS_Store

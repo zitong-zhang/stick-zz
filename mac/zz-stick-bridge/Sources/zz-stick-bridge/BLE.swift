@@ -51,6 +51,10 @@ final class Central: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     /// 现在发过去的东西送得到吗：连上了，并且设备已经订阅好通知
     var isReady: Bool { tx?.isNotifying == true && rx != nil }
 
+    /// 蓝牙没有权限、或者这台 Mac 不支持蓝牙的时候怎么办：退出（验证用的模式），还是等着。
+    /// 常驻服务要选等着：它配了“崩了自动拉起”，一退出系统就再拉起来，用户还没去授权的那段时间里会没完没了
+    var exitWhenUnavailable = true
+
     override init() {
         super.init()
         // 一创建就会触发系统的蓝牙授权；--selftest 用不到蓝牙，不会走到这里
@@ -99,7 +103,8 @@ final class Central: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         case .poweredOn:
             resumeScan()
         case .unauthorized, .unsupported:
-            exit(1)                                  // 这两种等不出结果，直接退出
+            guard !exitWhenUnavailable else { exit(1) }      // 这两种等不出结果，直接退出
+            log("      ↑ 先等着。在“系统设置 → 隐私与安全性 → 蓝牙”里允许之后，会自动接着跑")
         default:
             break                                    // 关着、重置中：等着，打开后会再收到通知
         }

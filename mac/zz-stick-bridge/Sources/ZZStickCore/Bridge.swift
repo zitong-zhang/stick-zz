@@ -49,8 +49,16 @@ public struct BridgeState {
             return [.heard(text), .phase("thinking")]
         }
         phase = "idle"
-        let what = (reason == "offline") ? "管家不在线" : (reason == "short" ? "太短了" : "没听清")
-        return [.warn(what), .phase("idle")]
+        let what: String
+        switch reason {
+        case "offline": what = "管家不在线"
+        case "short": what = "太短了"
+        case "silent": what = "没听到声音"          // 录音里没出声，没去转写
+        default: what = "没听清"                     // empty：转写了，但是没听出话来
+        }
+        // 先告诉设备回到了就绪，再发提示。反过来的话，设备一变回就绪就把刚收到的提示当成旧的收掉了
+        // （2026-12-01 整机测试的时候，“太短了”就是这样在屏幕上一闪而过的）
+        return [.phase("idle"), .warn(what)]
     }
 
     /// 每秒把管家的忙闲送进来。管家回完了就回到就绪，并返回要发给设备的消息
@@ -76,5 +84,33 @@ public struct BridgeState {
     /// 设备（重新）连上了，把当前的状态告诉它
     public mutating func reset() -> [Message] {
         return [.phase(phase)]
+    }
+
+    // MARK: - 兜底：别让录音进程漏网
+
+    /// 喊停录音之后，给它这么长的时间退出。过了还在跑的就是漏网的。
+    /// zz-voice 停录音最多花一秒钟（喊三声，再硬来），两秒足够
+    public static let recorderGrace: TimeInterval = 2
+    /// 桥喊过停、还没确认退出的那个录音进程，和喊它的时刻
+    private var stoppedRecorder: (pid: Int32, toldAt: TimeInterval)?
+
+    /// 桥去喊停录音了。pid 是要去喊停的那个录音进程，没读到它的号就是 nil
+    public mutating func stoppingRecorder(pid: Int32?, now: TimeInterval) {
+        guard let pid else { stoppedRecorder = nil; return }
+        stoppedRecorder = (pid: pid, toldAt: now)
+    }
+
+    /// 每秒问一回。alive 去问系统：那个录音进程现在还在不在。
+    /// 返回它的号，就是它漏网了、该停掉；返回 nil 是不用管。
+    /// 有了结论（它退出了，或者号交出去了）就不再跟着它：它的号迟早会被别的进程用走，不能一直拿它去停东西
+    public mutating func checkRecorder(now: TimeInterval, alive: (Int32) -> Bool) -> Int32? {
+        guard let r = stoppedRecorder else { return nil }
+        guard alive(r.pid) else {                    // 它已经退出了
+            stoppedRecorder = nil
+            return nil
+        }
+        guard now - r.toldAt >= Self.recorderGrace else { return nil }
+        stoppedRecorder = nil
+        return r.pid
     }
 }

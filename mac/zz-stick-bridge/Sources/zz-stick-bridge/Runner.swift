@@ -13,6 +13,8 @@ final class Runner {
     static let keepAliveEvery: TimeInterval = 60
     /// 管家每轮回复结束时，zz-reply-sink（管家的 Stop hook）把摘要和正文写进这个文件
     static let replyFile = "/tmp/zz-last-reply.json"
+    /// zz-voice 启动录音时，把录音进程的号写在这里
+    static let voicePidFile = "/tmp/zz-voice.pid"
     /// 设备刚连上、或者重新连上的时候，屏幕上还没有回复。这么久以内的最近一条会重发一遍，不然重启一下设备就回看不了了
     static let replyResendWithin: TimeInterval = 30 * 60
 
@@ -37,6 +39,7 @@ final class Runner {
         central.onMessage = { [weak self] in self?.deviceSent($0) }
         central.onReady = { [weak self] in self?.deviceReady() }
         central.onLost = { [weak self] in self?.deviceLost() }
+        central.exitWhenUnavailable = false          // 常驻服务：没有权限就等着，不要退出
         // 桥刚启动的时候，文件里可能还留着上一次的回复。那是以前的，不主动发；只记下来，设备连上时再发
         lastReply = readReply()
         lastReplyTs = lastReply?.ts
@@ -50,6 +53,25 @@ final class Runner {
         ticks &+= 1
         if ticks % 2 == 1 { everySecond() }
         checkReplyFile()
+    }
+
+    // MARK: - 兜底：别让录音进程漏网
+
+    /// 停录音之前先记下要喊停的是哪一个（perform），之后每秒看一眼它退出没有。过了宽限还在跑就是漏网的，停掉。
+    /// zz-voice 在“按了一下马上就松开”时停不掉它（喊停来得太早），2026-12-01 有一个就这样录了十几分钟，麦克风一直开着。
+    /// zz-voice 已经修了，这里是第二道保险。只管自己喊停过的那一个：别处（快捷键）启动的录音不归它管
+    private func trackRecorder() {
+        let now = Date().timeIntervalSinceReferenceDate
+        if let pid = state.checkRecorder(now: now, alive: { kill($0, 0) == 0 }) {
+            kill(pid, SIGTERM)
+            log("⚠️ 桥喊停的录音进程 \(pid) 过了两秒还在跑，已经停掉。麦克风不会一直开着")
+        }
+    }
+
+    /// zz-voice 启动录音时把录音进程的号写进文件，喊停之后就删了。所以要在喊停之前读
+    private func recorderPidInFile() -> Int32? {
+        guard let text = try? String(contentsOfFile: Self.voicePidFile, encoding: .utf8) else { return nil }
+        return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: - 管家的回复
@@ -119,8 +141,10 @@ final class Runner {
             case .startRecording:
                 runCommand(path: Self.voice, arguments: ["start"])
             case .cancelRecording:
+                noteRecorderToStop()
                 runCommand(path: Self.voice, arguments: ["cancel"])
             case .stopRecording:
+                noteRecorderToStop()
                 // 转写要好几秒。放到后台去做，不然主线程被占着，蓝牙的回调、看着管家的定时器都得停
                 let voice = Self.voice
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -129,6 +153,12 @@ final class Runner {
                 }
             }
         }
+    }
+
+    /// 要去喊停录音了，先把要喊停的那个进程记下来，宽限也从这一刻起算：
+    /// 万一喊停的那条命令卡住不回来，到点照样能停掉它
+    private func noteRecorderToStop() {
+        state.stoppingRecorder(pid: recorderPidInFile(), now: Date().timeIntervalSinceReferenceDate)
     }
 
     private func transcribed(_ output: String) {
@@ -146,6 +176,8 @@ final class Runner {
     // MARK: - 管家
 
     private func everySecond() {
+        // 录音是 Mac 这头的事，设备没连上也要看着：漏网的录音进程不会因为设备断开就自己退出
+        trackRecorder()
         // 设备还没连上，或者刚连上还没订阅好：这时候发过去的东西送不到，也没什么可看的，等下一秒
         guard central.isReady else { return }
         checkButler()

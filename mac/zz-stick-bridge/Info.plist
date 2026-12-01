@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 嵌进可执行文件里的身份说明（install.sh 用链接器的 -sectcreate 嵌入）。
+	     桥由 launchd 启动，背后没有 App。macOS 要给蓝牙、麦克风授权时，得有一个能弹窗、能记进
+	     “系统设置 → 隐私与安全性”的身份，就是这份文件。少了对应用的那一项，系统的做法是直接拒绝，不提示。 -->
+	<key>CFBundleIdentifier</key>
+	<string>com.yiyi.zz-stick-bridge</string>
+	<key>CFBundleName</key>
+	<string>zz-stick-bridge</string>
+	<key>CFBundleExecutable</key>
+	<string>zz-stick-bridge</string>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>zz-stick-bridge 要用蓝牙连接 StickS3：把按键和你说的话送过去，把管家的回复带回来显示。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>zz-stick-bridge 要用麦克风录下你对 StickS3 说的话，转写成文字发给管家。</string>
+</dict>
+</plist>
