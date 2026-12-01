@@ -156,9 +156,11 @@ void tick(uint32_t now) {
         g_phase = "idle";
         g_warn = "没有收到回应";
         g_warnUntil = now + 3000;
+        Serial.println("warn shown: 没有收到回应");
         draw();
     }
     if (!g_warn.empty() && now >= g_warnUntil) {
+        Serial.println("warn cleared");
         g_warn.clear();
         draw();
     }
@@ -193,8 +195,8 @@ void message(JsonObject obj) {
     const char* type = obj["t"] | "";
     const char* value = obj["v"] | "";
     if (strcmp(type, "phase") == 0) {
-        g_phase = value;
-        g_warn.clear();
+        g_phase = value;              // 这里不清提示。提示和“回到就绪”是一起来的，在这里清，提示刚出现就被抹掉了。
+                                      // 提示由它自己的 3 秒时限、下一轮开始、或者新的回复来收
     } else if (strcmp(type, "zz") == 0) {
         g_zzOnline = strcmp(value, "online") == 0;
     } else if (strcmp(type, "busy") == 0) {
@@ -202,6 +204,7 @@ void message(JsonObject obj) {
     } else if (strcmp(type, "warn") == 0) {
         g_warn = obj["text"] | "";
         g_warnUntil = millis() + 3000;
+        Serial.printf("warn shown: %s\n", g_warn.c_str());
     } else if (strcmp(type, "link") == 0) {         // 蓝牙连上、断开。这是主循环自己拼的内部消息
         g_linkUp = strcmp(value, "connected") == 0;
         if (!g_linkUp) {                            // 断开了，ptt up 发不出去。状态回到就绪
@@ -210,6 +213,7 @@ void message(JsonObject obj) {
         }
     } else if (strcmp(type, "heard") == 0) {        // 听到的这句话先占着正文区，回复来了再换掉
         g_summary.clear();
+        g_warn.clear();
         setBody(std::string("你说：") + (obj["text"] | ""));
     } else if (strcmp(type, "reply") == 0) {
         g_summary = obj["summary"] | "";
