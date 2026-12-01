@@ -11,6 +11,8 @@ let usage = """
 用法: zz-stick-bridge --selftest
       zz-stick-bridge --listen
       zz-stick-bridge --send '<一条 JSON>'
+      zz-stick-bridge --send [--every <毫秒>] '<JSON>' ['<JSON>' …]
+          最后一种按顺序发多条，每条之间隔这么久，用来看设备屏幕上的状态变化
 """
 
 func log(_ text: String) {
@@ -154,28 +156,45 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--selftest" {                 // 只测协议层，不碰蓝牙
     exit(runSelfTest() ? 0 : 1)
 }
-guard arguments.first == "--listen" || arguments.first == "--send", arguments.count <= 2 else {
+guard arguments.first == "--listen" || arguments.first == "--send" else {
     print(arguments.isEmpty ? usage : "参数不对\n\n\(usage)")
     exit(2)
 }
-let toSend = arguments.first == "--send" ? arguments.dropFirst().first : nil
-if arguments.first == "--send", toSend == nil {
-    print("--send 后面要跟一条 JSON\n\n\(usage)")
-    exit(2)
+var toSend: [String] = []
+var every: Double = 0                                  // 发多条的时候，每条之间隔多久再发下一条
+var rest = Array(arguments.dropFirst())
+if rest.first == "--every" {                           // 用来看屏幕上的状态变化：按顺序、按间隔发多条
+    guard rest.count >= 2, let milliseconds = Double(rest[1]), milliseconds >= 0 else {
+        print("--every 后面要跟一个毫秒数\n\n\(usage)")
+        exit(2)
+    }
+    every = milliseconds / 1000
+    rest.removeFirst(2)
+}
+if arguments.first == "--send" {
+    toSend = rest
+    if toSend.isEmpty {
+        print("--send 后面要跟至少一条 JSON\n\n\(usage)")
+        exit(2)
+    }
 }
 
 let central = Central()
 var sent = false
+var ready = false
 central.onReady = {
-    guard let toSend else { return }
-    if !sent {
-        sent = true
-        central.send(toSend)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { exit(0) }   // 发完再听 10 秒
+    ready = true
+    guard !toSend.isEmpty, !sent else { return }       // 断开又连上的时候不重发
+    sent = true
+    // 这只是验证用的发法，没有做流控。间隔给得太小的话，连着写进去的消息可能丢。桥正式收发消息是另外的代码
+    for (offset, message) in toSend.enumerated() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + every * Double(offset)) { central.send(message) }
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + every * Double(toSend.count - 1) + 10) { exit(0) }   // 发完再听 10 秒
 }
-if toSend != nil {                                    // 发送模式下，30 秒内设备没就绪就算失败
+if !toSend.isEmpty {                                   // 发送模式下，30 秒内设备没就绪就算失败
     DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+        guard !ready else { return }
         log("30 秒内没连上设备")
         exit(1)
     }
