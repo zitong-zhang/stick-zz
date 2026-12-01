@@ -1,24 +1,52 @@
-// zz 对讲：按住 K1 说话，屏幕显示状态和管家的回复。
-// 这一步先做状态显示；回复的摘要和正文在下一步（Task 9）加
+// zz 对讲：长按 K1 说话，短按 K1 让回复挪一行，屏幕显示状态、一句话摘要和管家的回复。
+//
+// K1 分两种（2026-12-01 按用户的要求改的，原来是“按住就录音、正文自动滚动”）：
+//   短按   按下后不到半秒就松开。正文往下挪一行；已经在最后一屏就回到开头
+//   长按   按住满半秒才开始录音，右上角变成红色的“录音中”，从这一刻起说的话才算数；松开后发送
+// 这样短按绝不会误触发录音。代价是想说话要先按住半秒，看到“录音中”再开口
+//
+// 版面（横屏 240×135，12 像素的字，一行占 16 像素）：
+//   第 1 行    左边“zz 对讲”，右边是状态。回复还有下文没显示到的时候，状态左边有一个向下的箭头
+//   第 2 行    一句话摘要。有提示（“没听清”这类）的时候，这一行临时让给提示
+//   第 3 到 8 行  正文
 #include <M5Unified.h>
 
 #include <string.h>
+#include <string>
+#include <vector>
 
 #include "app.h"
+#include "../core/press.h"
+#include "../core/textscroll.h"
+#include "../core/textwrap.h"
 #include "../ui.h"
 
 namespace {
 
 std::string g_phase = "idle";   // idle / recording / transcribing / thinking，由 Mac 发来
 bool g_zzOnline = true;         // 管家在不在。还没收到消息之前先当它在
-bool g_linkUp = false;          // 蓝牙连没连上
-bool g_held = false;            // 这次按下 K1 是认下的。松开时才发 ptt up
+bool g_linkUp = false;          // 蓝牙能不能收发
+bool g_held = false;            // 正在按住说话：已经开始录音了，松开时要发 ptt up
 bool g_entered = false;         // 进入之后才画屏：切换过来时，名字要先显示 800 毫秒
 std::string g_warn;             // 最近一条提示，例如“没听清”。显示 3 秒
 uint32_t g_warnUntil = 0;
 uint32_t g_phaseSince = 0;      // 进入当前状态的时刻。转写、思考超过一定时间没有新消息，就回到就绪
+std::string g_summary;          // 一句话摘要
+std::vector<std::string> g_lines;   // 正文折好的一行一行
+textscroll::Scroller g_scroll;  // 正文区显示到哪儿了
+textpress::Press g_key;         // K1 是短按还是长按
 
+constexpr uint32_t kHoldMillis = 500;     // K1 按住这么久才算要说话
 constexpr uint32_t kWaitMillis = 15000;   // 转写、思考这么久还没有新消息，就当 Mac 那头没有响应
+
+constexpr int kSummaryY = ui::kLineHeight * 1;                         // 第 2 行
+constexpr int kBodyY = ui::kLineHeight * 2;                            // 第 3 行起
+constexpr int kBodyRows = (ui::kHeight - kBodyY) / ui::kLineHeight;    // 正文有几行，是 6
+constexpr int kBodyHeight = kBodyRows * ui::kLineHeight;
+
+// 正文先画在这块内存画布上，画完再一次推到屏幕上。直接往屏幕上一边擦一边画的话会闪
+lgfx::v1::LGFX_Sprite g_canvas;
+bool g_canvasReady = false;
 
 const char* statusText() {
     if (!g_linkUp) return "未连接";
@@ -38,20 +66,55 @@ uint16_t statusColor() {
     return TFT_GREEN;
 }
 
+// 现在是不是能说话的时候：就绪、蓝牙能收发、管家在线
+bool canTalk() { return g_linkUp && g_zzOnline && g_phase == "idle"; }
+
+void ensureCanvas() {
+    if (g_canvasReady) return;
+    g_canvas.setColorDepth(16);
+    g_canvas.createSprite(ui::kWidth, kBodyHeight);
+    g_canvasReady = true;
+}
+
+void drawBody() {
+    g_canvas.fillScreen(TFT_BLACK);
+    if (g_lines.empty()) {
+        if (g_phase == "idle" && g_warn.empty()) ui::text(g_canvas, "长按 KEY1 说话", 0, 0, TFT_DARKGREY);
+    } else {
+        for (size_t row = 0; row < kBodyRows && g_scroll.top + row < g_lines.size(); ++row) {
+            ui::text(g_canvas, g_lines[g_scroll.top + row], 0, static_cast<int>(row) * ui::kLineHeight, TFT_WHITE);
+        }
+    }
+    g_canvas.pushSprite(&M5.Display, 0, kBodyY);
+}
+
 void draw() {
     if (!g_entered) return;
-    ui::clear(0, 0, ui::kWidth, ui::kHeight);
+    ui::clear(0, 0, ui::kWidth, kBodyY);   // 前两行。正文区由 drawBody 自己擦
     ui::text("zz 对讲", 0, 0, TFT_WHITE);
     const char* status = statusText();
-    ui::text(status, ui::kWidth - ui::textWidth(status) - 1, 0, statusColor());   // 状态靠右
-    if (!g_warn.empty()) {
-        ui::text(g_warn, 0, ui::kLineHeight * 2, TFT_YELLOW);
-    } else if (g_phase == "idle") {
-        ui::text("按住 KEY1 说话", 0, ui::kLineHeight * 2, TFT_DARKGREY);
+    int status_x = ui::kWidth - ui::textWidth(status) - 1;   // 状态靠右
+    ui::text(status, status_x, 0, statusColor());
+    if (g_scroll.more(g_lines.size(), static_cast<size_t>(kBodyRows))) {   // 后面还有没显示到的：提示一下短按能往下看
+        ui::text("↓", status_x - ui::kGlyphHeight - ui::kLineGap, 0, TFT_WHITE);
     }
+    if (!g_warn.empty()) {
+        ui::text(g_warn, 0, kSummaryY, TFT_YELLOW);
+    } else if (!g_summary.empty()) {
+        ui::text(textwrap::firstLine(g_summary, ui::kCols), 0, kSummaryY, TFT_CYAN);
+    }
+    drawBody();
+}
+
+// 换一段正文：折行，回到开头
+void setBody(const std::string& text) {
+    g_lines.clear();
+    if (!text.empty()) g_lines = textwrap::wrap(textwrap::sanitize(text), ui::kCols);
+    g_scroll.reset();
 }
 
 void enter() {
+    ensureCanvas();
     g_entered = true;
     g_linkUp = ble_link::connected();
     g_warn.clear();
@@ -60,7 +123,8 @@ void enter() {
 
 void exit() {
     g_entered = false;
-    if (g_held) {                  // 按着说话的时候被切走了：补一个松开，免得 Mac 那头一直录
+    g_key.release();              // 按着 K1 的时候被切走了：忘了这次按压
+    if (g_held) {                 // 按住说话的时候被切走了：补一个松开，免得 Mac 那头一直录
         g_held = false;
         sendMessage("ptt", "up");
     }
@@ -68,6 +132,16 @@ void exit() {
 }
 
 void tick(uint32_t now) {
+    // K1 按住了足够久，并且现在是能说话的时候：开始录音。
+    // 本地先置成录音中，“录音中不能切换小程序”马上就生效，不用等 Mac 回话
+    if (g_key.tick(now, kHoldMillis) == textpress::Event::hold && canTalk()) {
+        g_held = true;
+        g_phase = "recording";
+        g_phaseSince = now;
+        g_warn.clear();
+        draw();
+        sendMessage("ptt", "down");
+    }
     // 转写、思考要等 Mac 发来新的状态才会往前走。桥没在跑的话就会一直停在这里，所以加个超时
     if ((g_phase == "transcribing" || g_phase == "thinking") && now - g_phaseSince >= kWaitMillis) {
         g_phase = "idle";
@@ -83,20 +157,23 @@ void tick(uint32_t now) {
 
 void key1(bool down) {
     if (down) {
-        if (g_phase != "idle" || !g_linkUp || !g_zzOnline) return;   // 不是能说话的时候，按了不算
-        g_held = true;
-        g_phase = "recording";    // 本地先置成录音中，“录音中不能切换小程序”马上就生效，不用等 Mac 回话
-        g_phaseSince = millis();
-        g_warn.clear();
-        draw();
-        sendMessage("ptt", "down");
-    } else {
-        if (!g_held) return;
-        g_held = false;
-        g_phase = "transcribing";
-        g_phaseSince = millis();
-        draw();
-        sendMessage("ptt", "up");
+        g_key.press(millis());
+        return;
+    }
+    switch (g_key.release()) {
+        case textpress::Event::release:   // 按住说话之后松开：发送
+            if (!g_held) return;          // 按了很久，但那时候不能说话，没有开始录音
+            g_held = false;
+            g_phase = "transcribing";
+            g_phaseSince = millis();
+            draw();
+            sendMessage("ptt", "up");
+            break;
+        case textpress::Event::tap:       // 短按：正文挪一行
+            if (g_scroll.stepDown(g_lines.size(), static_cast<size_t>(kBodyRows))) draw();
+            break;
+        default:
+            break;
     }
 }
 
@@ -116,10 +193,18 @@ void message(JsonObject obj) {
         g_warnUntil = millis() + 3000;
     } else if (strcmp(type, "link") == 0) {         // 蓝牙连上、断开。这是主循环自己拼的内部消息
         g_linkUp = strcmp(value, "connected") == 0;
-        if (!g_linkUp) {
+        if (!g_linkUp) {                            // 断开了，ptt up 发不出去。状态回到就绪
             g_held = false;
             g_phase = "idle";
         }
+    } else if (strcmp(type, "heard") == 0) {        // 听到的这句话先占着正文区，回复来了再换掉
+        g_summary.clear();
+        setBody(std::string("你说：") + (obj["text"] | ""));
+    } else if (strcmp(type, "reply") == 0) {
+        g_summary = obj["summary"] | "";
+        setBody(obj["body"] | "");
+        Serial.printf("reply summary=%d lines=%d\n", static_cast<int>(g_summary.size()),
+                      static_cast<int>(g_lines.size()));
     } else {
         return;
     }

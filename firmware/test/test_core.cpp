@@ -8,6 +8,8 @@
 #include "core/textwrap.h"
 #include "core/bitmap_text.h"
 #include "core/lineframer.h"
+#include "core/press.h"
+#include "core/textscroll.h"
 
 static int fails = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); ++fails; } } while (0)
@@ -125,9 +127,111 @@ void test_lineframer() {
     CHECK(cs.size() == 2 && cs[0] == "abcd" && cs[1] == "ef\n");
 }
 
+void test_textwrap_display() {
+    // 屏幕一行 240 列，汉字 12 列一个，所以一行放 20 个汉字，也就是 40 个显示宽度
+    std::string han25;
+    for (int i = 0; i < 25; ++i) han25 += "\xE4\xB8\x80";        // “一” × 25
+    auto lines = textwrap::wrap(han25, 40);
+    CHECK(lines.size() == 2 && lines[0].size() == 60 && lines[1].size() == 15);   // 20 个一行，剩下 5 个一行
+
+    // 摘要只有一行：超长就截断，末尾换成省略号；有换行符的只留第一行
+    CHECK(textwrap::firstLine("一二三四", 8) == "一二三四");     // 放得下，原样
+    CHECK(textwrap::firstLine("一二三四五六七八九十", 8) == "一二三…");
+    CHECK(textwrap::firstLine("abc def", 8) == "abc def");
+    CHECK(textwrap::firstLine("abcdefgh", 8) == "abcdefgh");     // 正好放满，不截
+    CHECK(textwrap::firstLine("abcdefghi", 8) == "abcdef…");    // 多一个字母：6 个字母加省略号正好 8 列
+    CHECK(textwrap::firstLine("第一行\n第二行", 40) == "第一行…");
+    CHECK(textwrap::firstLine("第一行\n", 40) == "第一行…");      // 就算第一行后面什么都没有，也说明被截掉了
+    CHECK(textwrap::firstLine("abc", 1) == "");                  // 连省略号都放不下
+    CHECK(textwrap::firstLine("", 40) == "");
+
+    // 去掉画不出来的字符
+    CHECK(textwrap::sanitize("a\r\nb\tc\x01") == "a\nb c");
+    CHECK(textwrap::sanitize("\xE4\xB8\x80\x7F") == "\xE4\xB8\x80");   // 汉字留着，DEL 删掉
+    CHECK(textwrap::sanitize("a\xC3\xA9") == "a\xC3\xA9");             // 两字节的字符不被拆坏
+
+    // 行首、行尾的禁则：标点不能落在行首，左括号不能留在行尾。办法是把上一行最后一个字带到下一行，
+    // 所以上一行会短一个字，带下去的字在新一行里照常占宽度
+    auto punct = textwrap::wrap("一二三四，六七八九十", 8);
+    CHECK(punct.size() == 3 && punct[0] == "一二三" && punct[1] == "四，六七" && punct[2] == "八九十");
+    auto bracket = textwrap::wrap("一二三（五六七", 8);
+    CHECK(bracket.size() == 2 && bracket[0] == "一二三" && bracket[1] == "（五六七");
+    auto tiny = textwrap::wrap("一，二", 2);            // 每行只放得下一个汉字：没法调整，也不能把行搬空
+    CHECK(tiny.size() == 3 && tiny[0] == "一" && tiny[1] == "，" && tiny[2] == "二");
+    auto fine = textwrap::wrap("一二，四五六七", 8);     // 标点在行中间，不用动
+    CHECK(fine.size() == 2 && fine[0] == "一二，四" && fine[1] == "五六七");
+    auto ascii = textwrap::wrap("abcdefgh,ij", 8);       // 英文的逗号、句号同理
+    CHECK(ascii.size() == 2 && ascii[0] == "abcdefg" && ascii[1] == "h,ij");
+    auto kept = textwrap::wrap("汇报项目 hello world", 8);   // 原来的三条结果不能变
+    CHECK(kept.size() == 3 && kept[0] == "汇报项目" && kept[1] == "hello" && kept[2] == "world");
+    CHECK(textwrap::wrap("一二三四五六七", 8) == (std::vector<std::string>{"一二三四", "五六七"}));
+    // 调整过之后，每一行仍然不能超宽
+    for (const auto& l : punct) CHECK(textwrap::cols(l) <= 8);
+    for (const auto& l : bracket) CHECK(textwrap::cols(l) <= 8);
+    for (const auto& l : ascii) CHECK(textwrap::cols(l) <= 8);
+}
+
+void test_textscroll() {
+    // 正文不自动滚动，由人短按 K1 一行一行往下看
+    textscroll::Scroller s;
+    CHECK(!s.stepDown(0, 6));                // 没有正文
+    CHECK(!s.stepDown(6, 6));                // 不超过一屏：挪不动
+    CHECK(!s.stepDown(3, 6));
+    CHECK(!s.more(6, 6));
+    CHECK(s.more(10, 6));                    // 10 行、一屏 6 行：开头还有下文
+    CHECK(s.stepDown(10, 6) && s.top == 1);
+    CHECK(s.stepDown(10, 6) && s.top == 2);
+    CHECK(s.stepDown(10, 6) && s.top == 3);
+    CHECK(s.stepDown(10, 6) && s.top == 4);  // 第 4 到 9 行是最后一屏
+    CHECK(!s.more(10, 6));
+    CHECK(s.stepDown(10, 6) && s.top == 0);  // 已经是最后一屏：回到开头
+    s.reset();                               // 换了一段新正文，回到开头
+    CHECK(s.top == 0);
+    CHECK(s.stepDown(7, 6) && s.top == 1);   // 只比一屏多一行
+    CHECK(s.stepDown(7, 6) && s.top == 0);
+}
+
+void test_press() {
+    // 一个按键分短按和长按：按住满 hold_ms 才算长按（那一刻报一次 hold，松开时报 release）；
+    // 没按够就松开算短按（报 tap）
+    textpress::Press p;
+    CHECK(p.release() == textpress::Event::none);         // 没按着的时候收到松开，什么也不算
+    p.press(1000);
+    CHECK(p.tick(1499, 500) == textpress::Event::none);   // 差 1 毫秒还不算
+    CHECK(p.tick(1500, 500) == textpress::Event::hold);   // 恰好满 500 毫秒
+    CHECK(p.tick(1600, 500) == textpress::Event::none);   // 长按只报一次
+    CHECK(p.tick(99999, 500) == textpress::Event::none);
+    CHECK(p.release() == textpress::Event::release);      // 长按之后松开
+    CHECK(p.release() == textpress::Event::none);
+
+    p.press(20000);
+    CHECK(p.tick(20499, 500) == textpress::Event::none);
+    CHECK(p.release() == textpress::Event::tap);          // 没按够时间就松开：短按
+    CHECK(p.release() == textpress::Event::none);
+
+    p.press(30000);
+    p.release();                                          // 短按过之后马上又按下：从新的那一刻重新计时
+    p.press(30001);
+    CHECK(p.tick(30500, 500) == textpress::Event::none);  // 离第二次按下还差 1 毫秒
+    CHECK(p.tick(30501, 500) == textpress::Event::hold);
+
+    p.release();                                          // 主循环不一定每 10 毫秒来问一次：按了很久才来问，也要报长按
+    p.press(40000);
+    CHECK(p.tick(40990, 500) == textpress::Event::hold);
+
+    const uint32_t wrap = 0xFFFFFF00u;                    // millis() 大约 49 天回绕一次
+    p.release();
+    p.press(wrap);
+    CHECK(p.tick(wrap + 499u, 500) == textpress::Event::none);
+    CHECK(p.tick(wrap + 500u, 500) == textpress::Event::hold);
+}
+
 int main() {
     test_utf8();
     test_textwrap();
+    test_textwrap_display();
+    test_textscroll();
+    test_press();
     test_lineframer();
     test_bitmap_find();
     test_bitmap_glyph();

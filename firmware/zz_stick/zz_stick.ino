@@ -40,7 +40,13 @@ void onBleLine(std::string line) {
   JsonDocument doc;
   if (deserializeJson(doc, line) != DeserializationError::Ok) return;   // 不是 JSON 的行丢掉
   JsonObject obj = doc.as<JsonObject>();
-  Serial.printf("recv %s\n", line.c_str());
+  // 长消息只打类型和长度。一条消息几百字节的全打出来，既刷屏，又容易在主机读取停顿时丢掉后半截
+  // （见计划「工作方式」里关于串口日志的那一条）
+  if (line.size() <= 120) {
+    Serial.printf("recv %s\n", line.c_str());
+  } else {
+    Serial.printf("recv %s（%d 字节）\n", obj["t"] | "", static_cast<int>(line.size()));
+  }
   if (strcmp(obj["t"] | "", "ping") == 0) sendMessage("pong");
   if (kApps[g_current]->onMessage) kApps[g_current]->onMessage(obj);
 }
