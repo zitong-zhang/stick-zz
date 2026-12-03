@@ -613,31 +613,105 @@ void test_sand_block() {
     CHECK(run.centroid().first < 45);                      // 流到左边去了
 }
 
-// 一步里每粒沙最多挪一格。不然会从停着的沙中间穿过去（要去的格子空就够了，中间的不管）
-void test_sand_one_cell() {
-    SandRun run;
-    run.field.p.steps = 1;                                 // 一次看一步
-    run.field.scatter(20261202u, 0.35f);
-    const int n = static_cast<int>(run.field.grains.size());
-    // 停下来的时候会让开：跳到后面一格、侧面的空格上去。那是挑好了的空格，不会压到别的沙，所以不算，只查一直在空中飞的
-    std::vector<int> px(static_cast<size_t>(n)), py(static_cast<size_t>(n));
-    std::vector<uint8_t> wasFlying(static_cast<size_t>(n), 0);
-    auto remember = [&] { for (int i = 0; i < n; ++i) { const sand::Grain& g = run.field.grains[static_cast<size_t>(i)]; px[static_cast<size_t>(i)] = g.x >> 8; py[static_cast<size_t>(i)] = g.y >> 8; wasFlying[static_cast<size_t>(i)] = g.flying; } };
-    remember();
-    int hops[3] = {0, 0, 0};
-    for (int i = 0; i < 150; ++i) {                        // 落下、落定
-        run.one();
-        for (int k = 0; k < n; ++k) {
-            const sand::Grain& g = run.field.grains[static_cast<size_t>(k)];
-            const int dx = std::abs((g.x >> 8) - px[static_cast<size_t>(k)]), dy = std::abs((g.y >> 8) - py[static_cast<size_t>(k)]);
-            if (!wasFlying[static_cast<size_t>(k)] || !g.flying) continue;
-            if (dx > 1 || dy > 1) { printf("  沙 %d 在空中一步从 (%d, %d) 挪到 (%d, %d)\n", k, px[static_cast<size_t>(k)], py[static_cast<size_t>(k)], g.x >> 8, g.y >> 8); CHECK(false); return; }
-            ++hops[(dx > 0) + (dy > 0)];
+// 飞着的沙一步能挪好几格（flySpeed）。前面第 1 格空着、第 2 格有停着的沙：它得停到第 1 格上，被第 2 格托住。
+// 要是一步跳过去、被挡住就停在原地不动，它的前面还空着，下一步又被判成没托住、再起飞、再被挡住，原地打转，
+// 永远停不下来（2026-12-03 的原型上出过：20 个种子里撞上一个）。1 到 4 格各查一遍
+void test_sand_blocked_ahead() {
+    for (int reach = 1; reach <= 4; ++reach) {
+        SandRun run;
+        auto& f = run.field;
+        f.p.flySpeed = reach;
+        f.p.minSpeed = 255;                            // 两粒都飞得最快：一步至少想挪 reach 格
+        CHECK(f.place(60, 64, 1));                     // 要落下去的那一粒
+        for (int x = 56; x <= 64; ++x) CHECK(f.place(x, 66, 1));   // 底下贴着屏幕底边的一小段平地（只有一粒的话，它会从那粒顶上滑走）
+        f.launch(0, 0, 600);                           // 朝下抛出去。frame、restless 收的是重力沿屏幕 x、y 的分量：立着是 (-0.03, 0.97)
+        int frames = 0;
+        while (frames < 60 && !(f.flyingCount == 0 && f.awake == 0)) {
+            f.frame(-0.03f, 0.97f, false);
+            ++frames;
         }
-        remember();
+        const sand::Grain& g = f.grains[0];
+        if ((g.x >> 8) != 60 || (g.y >> 8) != 65 || frames >= 60)
+            printf("  一步 %d 格：走了 %d 帧之后那一粒%s在 (%d, %d)\n", reach, frames, g.flying ? "还在空中，" : "停着，", g.x >> 8, g.y >> 8);
+        CHECK(frames < 60);                            // 停得下来（原地打转的话到不了这一步）
+        CHECK((g.x >> 8) == 60 && (g.y >> 8) == 65);   // 停在第 1 格上
+        f.frame(-0.03f, 0.97f, false);
+        CHECK(f.flyingCount == 0 && f.awake == 0);     // 被托住了，不再起飞
+        CHECK(f.restless(-0.03f, 0.97f) == 0);
+        sandCheck(run, 10);
     }
-    CHECK(hops[1] > 0);                                    // 直着走的
-    CHECK(hops[2] > 0);                                    // 斜着走的
+}
+
+// 一步挪 2 到 4 格，掉下来得明显快：进小程序洒下来那一屏，落稳用的帧数大致按倍数缩。
+// 12-03 在 Mac 上量的（20 个种子）：1 格 42 帧，2 格 22，3 格 15，4 格 12。
+// 这里只卡「快了多少」的下限，不卡具体几帧（和种子有关）：N 格用的帧数要少于 1 格的 (1/N + 0.25) 倍。
+// 另查每粒沙的最快速度、受的重力确实按倍数放大：一粒飞得最快的沙在空中走到匀速之后，6 步走 6×N 格
+void test_sand_fall_speed() {
+    int base = 0;
+    for (int reach = 1; reach <= 4; ++reach) {
+        {
+            SandRun run;
+            auto& f = run.field;
+            f.p.flySpeed = reach;
+            f.p.minSpeed = 255;
+            f.p.minGravity = 154;
+            f.p.steps = 1;
+            CHECK(f.place(60, 0, 1));
+            f.launch(0, 0, 0);
+            for (int i = 0; i < 10; ++i) f.frame(-0.03f, 0.97f, false);      // 先走 10 步，等到匀速
+            const int y0 = f.grains[0].y >> 8;
+            for (int i = 0; i < 6; ++i) f.frame(-0.03f, 0.97f, false);
+            const int dy = (f.grains[0].y >> 8) - y0;
+            if (dy < 6 * reach - 2 || dy > 6 * reach) printf("  一步 %d 格：匀速之后 6 步走了 %d 格，应当是 %d 格上下\n", reach, dy, 6 * reach);
+            CHECK(dy >= 6 * reach - 2 && dy <= 6 * reach);
+        }
+        SandRun run;
+        run.field.p.flySpeed = reach;
+        run.field.scatter(20261203u, 0.35f);
+        const int n = static_cast<int>(run.field.grains.size());
+        const int frames = run.settle(400);
+        if (frames < 0) printf("  一步 %d 格：400 帧了还没落稳\n", reach);
+        CHECK(frames >= 0);
+        sandCheck(run, n);
+        if (reach == 1) {
+            base = frames;
+            continue;
+        }
+        const int limit = static_cast<int>(base * (1.0 / reach + 0.25));
+        if (frames >= limit) printf("  一步 %d 格：落稳用了 %d 帧，1 格是 %d 帧，应当不到 %d 帧\n", reach, frames, base, limit);
+        CHECK(frames < limit);
+    }
+}
+
+// 一步里每粒沙最多挪 flySpeed 格（一直在空中飞着的；停下来时让开到旁边不算）。它是沿着路一小段一小段挪的，
+// 每一小段最多 1 格；那一小段一小段走得对不对，test_sand_blocked_ahead 和乱折腾那组盯着
+void test_sand_one_cell() {
+    for (int reach = 1; reach <= 4; ++reach) {
+        SandRun run;
+        run.field.p.steps = 1;                                 // 一次看一步
+        run.field.p.flySpeed = reach;
+        run.field.scatter(20261202u, 0.35f);
+        const int n = static_cast<int>(run.field.grains.size());
+        // 停下来的时候会让开：跳到后面一格、侧面的空格上去。那是挑好了的空格，不会压到别的沙，所以不算，只查一直在空中飞的
+        std::vector<int> px(static_cast<size_t>(n)), py(static_cast<size_t>(n));
+        std::vector<uint8_t> wasFlying(static_cast<size_t>(n), 0);
+        auto remember = [&] { for (int i = 0; i < n; ++i) { const sand::Grain& g = run.field.grains[static_cast<size_t>(i)]; px[static_cast<size_t>(i)] = g.x >> 8; py[static_cast<size_t>(i)] = g.y >> 8; wasFlying[static_cast<size_t>(i)] = g.flying; } };
+        remember();
+        int hops[3] = {0, 0, 0};
+        for (int i = 0; i < 150; ++i) {                        // 落下、落定
+            run.one();
+            for (int k = 0; k < n; ++k) {
+                const sand::Grain& g = run.field.grains[static_cast<size_t>(k)];
+                const int dx = std::abs((g.x >> 8) - px[static_cast<size_t>(k)]), dy = std::abs((g.y >> 8) - py[static_cast<size_t>(k)]);
+                if (!wasFlying[static_cast<size_t>(k)] || !g.flying) continue;
+                if (dx > reach || dy > reach) { printf("  一步 %d 格：沙 %d 在空中一步从 (%d, %d) 挪到 (%d, %d)\n", reach, k, px[static_cast<size_t>(k)], py[static_cast<size_t>(k)], g.x >> 8, g.y >> 8); CHECK(false); return; }
+                ++hops[(dx > 0) + (dy > 0)];
+            }
+            remember();
+        }
+        CHECK(hops[1] > 0);                                    // 直着走的
+        CHECK(hops[2] > 0);                                    // 斜着走的
+    }
 }
 
 // 起飞的时候不带初速度、也不等：刚起飞的那一步谁都没挪格子，可不能因此就以为都停了、不再往下算
@@ -827,50 +901,64 @@ void test_sand_yield_order() {
 // 晃得再凶，找空格子也不能一格一格地把整个屏幕翻一遍。2026-12-03 真机上用户晃设备，有一帧卡了 6.6 秒：
 // 沙被甩到屏幕边上挤成全满的一条，挤进同一格的沙想停下时，每一粒都把整个屏幕扫一遍，一步里几千粒各扫几千格
 // （Mac 上最忙的一帧 926 万格）。现在每条线存一个位图（哪些格子空着），停满的线一眼跳过，有空格的线用位运算
-// 直接找到离自己最近的空格，找格子的先后一点没变。这组按六种晃法各晃 20 秒，查每帧看的格子数不超过 25 万
-// （量出来最忙的 14 万上下，九成花在 12-02 就有的第 1 步「近处的窗口」上）；顺带每帧查位图和实际对不对得上
+// 直接找到离自己最近的空格，找格子的先后一点没变。
+// shakeWorst 按一种晃法晃 20 秒，返回找空格子最忙的一帧看了多少格；顺带每 50 帧查一遍沙屏自洽和位图。
+// 它的读数在 SandRun 的 rx、ry 上跳，每帧都换成新的（±2.5g），是照着晃得很凶的情形造的
+long shakeWorst(int mode, int reach, const char** modes) {
+    SandRun run;
+    run.field.p.flySpeed = reach;
+    run.field.scatter(20261203u, 0.35f);
+    const int n = static_cast<int>(run.field.grains.size());
+    CHECK(run.settle(400) >= 0);
+    uint32_t r = 777;
+    long worst = 0;
+    int worstFrame = -1;
+    for (int i = 0; i < 600; ++i) {
+        switch (mode) {
+            case 0: run.rx = i % 2 ? 2.5f : -2.5f; run.ry = 0.3f; break;
+            case 1: run.rx = (i / 4) % 2 ? 2.5f : -2.5f; run.ry = (i / 4) % 2 ? 0.3f : -0.3f; break;
+            case 2:
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5; run.rx = static_cast<float>(static_cast<int>(r % 5001) - 2500) / 1000.0f;
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5; run.ry = static_cast<float>(static_cast<int>(r % 5001) - 2500) / 1000.0f;
+                break;
+            case 3: run.rx = 2.0f * std::cos(i * 0.25f); run.ry = 2.0f * std::sin(i * 0.25f); break;
+            case 4: run.rx = (i / 10) % 2 ? 2.5f : -2.5f; run.ry = 0.0f; break;
+            default: run.rx = 2.0f * std::cos(i * 0.6f); run.ry = 2.0f * std::sin(i * 0.6f); break;
+        }
+        const long before = run.field.landLooks;
+        run.one();
+        const long looks = run.field.landLooks - before;
+        if (looks > worst) { worst = looks; worstFrame = i; }
+        if (i % 50 == 0) sandCheck(run, n);
+    }
+    if (worst >= 300000) printf("  「%s」一步 %d 格，第 %d 帧找空格子看了 %ld 格\n", modes[mode], reach, worstFrame, worst);
+    sandCheck(run, n);
+    run.turn(0.97f, -0.03f);
+    CHECK(run.settle(1500) >= 0);                  // 晃完还是能停稳
+    sandCheck(run, n);
+    return worst;
+}
+
+// 六种晃法各晃一遍（一步 1 格），每帧看的格子数不超过 30 万：量出来 1.2 万到 14 万，九成花在 12-02 就有的
+// 第 1 步「近处的窗口」上。门槛防的是换回整屏扫描那种 926 万格的退步。
+// 飞着的沙一步挪 2 到 4 格的时候飞得快，每帧落地的沙更密，找空格子的量更大（12-03 在 Mac 上量的是 20 万到 26 万格）：
+// 拿最忙的两种晃法各量一遍，一样不能超过 30 万
 void test_sand_shake_cost() {
     const char* modes[] = {"每帧左右换边", "每 4 帧换边", "每帧随机方向", "绕圈", "每 10 帧上下翻", "快绕圈"};
     for (int mode = 0; mode < 6; ++mode) {
-        SandRun run;
-        run.field.scatter(20261203u, 0.35f);
-        const int n = static_cast<int>(run.field.grains.size());
-        CHECK(run.settle(400) >= 0);
-        uint32_t r = 777;
-        long worst = 0;
-        int worstFrame = -1;
-        for (int i = 0; i < 600; ++i) {
-            switch (mode) {
-                case 0: run.rx = i % 2 ? 2.5f : -2.5f; run.ry = 0.3f; break;
-                case 1: run.rx = (i / 4) % 2 ? 2.5f : -2.5f; run.ry = (i / 4) % 2 ? 0.3f : -0.3f; break;
-                case 2:
-                    r ^= r << 13; r ^= r >> 17; r ^= r << 5; run.rx = static_cast<float>(static_cast<int>(r % 5001) - 2500) / 1000.0f;
-                    r ^= r << 13; r ^= r >> 17; r ^= r << 5; run.ry = static_cast<float>(static_cast<int>(r % 5001) - 2500) / 1000.0f;
-                    break;
-                case 3: run.rx = 2.0f * std::cos(i * 0.25f); run.ry = 2.0f * std::sin(i * 0.25f); break;
-                case 4: run.rx = (i / 10) % 2 ? 2.5f : -2.5f; run.ry = 0.0f; break;
-                default: run.rx = 2.0f * std::cos(i * 0.6f); run.ry = 2.0f * std::sin(i * 0.6f); break;
-            }
-            const long before = run.field.landLooks;
-            run.one();
-            const long looks = run.field.landLooks - before;
-            if (looks > worst) { worst = looks; worstFrame = i; }
-            if (i % 50 == 0) sandCheck(run, n);
-        }
-        printf("  「%s」最忙的一帧（第 %d 帧）找空格子看了 %ld 格\n", modes[mode], worstFrame, worst);
-        CHECK(worst < 250000);
-        sandCheck(run, n);
-        run.turn(0.97f, -0.03f);
-        CHECK(run.settle(1500) >= 0);                  // 晃完还是能停稳
-        sandCheck(run, n);
+        const long worst = shakeWorst(mode, 1, modes);
+        printf("  「%s」最忙的一帧找空格子看了 %ld 格\n", modes[mode], worst);
+        CHECK(worst < 300000);
     }
+    for (int reach = 2; reach <= 4; ++reach)
+        for (int mode : {0, 2}) CHECK(shakeWorst(mode, reach, modes) < 300000);
 }
 
 // 乱折腾：随机地转、晃、平放，每一下的快慢也随机。每一帧都查“能动的停着的沙都在名单上”，最后立着放好要能停稳。
 // 上面几组是照着想到的情形摆的，这一组专管没想到的：2026-12-02 头一回跑就找出一处方向判断前后不一致
 // （判断换没换方向用的是浮点数，走一步用的是取整以后的数，45 度附近两边说得不一样），
 // 还找出一粒沙挤进别人的格子之后永远停不下来。固定种子，每次跑的一样。
-// 32 个场景：前 24 个沙是三成半，后 8 个是六成
+// 32 个场景：前 24 个沙是三成半，后 8 个是六成；一步挪 1 到 4 格轮着来（scene % 4 + 1），两种沙量下四种都走到
 void test_sand_chaos() {
     uint32_t random = 12345u;
     auto next = [&random] {
@@ -881,6 +969,7 @@ void test_sand_chaos() {
     };
     for (int scene = 0; scene < 32; ++scene) {
         SandRun run;
+        run.field.p.flySpeed = scene % 4 + 1;
         run.field.scatter(next(), scene < 24 ? 0.35f : 0.6f);   // 后 8 个场景沙放到六成：挤在一格里的沙多，让位置的情形多
         const int n = static_cast<int>(run.field.grains.size());
         int since = 0, turnFrames = 0, turnLeft = 0;
@@ -968,6 +1057,8 @@ int main() {
     test_sand_kick();
     test_sand_block();
     test_sand_one_cell();
+    test_sand_blocked_ahead();
+    test_sand_fall_speed();
     test_sand_no_push();
     test_sand_screen();
     test_sand_dense();

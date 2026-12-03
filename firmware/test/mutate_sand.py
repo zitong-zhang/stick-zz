@@ -46,8 +46,10 @@ MUTANTS = {
     "nosides": cut("        for (int k = 1; k <= p.rest; ++k) {\n            flag(cx + k * sx, cy + k * sy);", "    }\n    SAND_INLINE void flag("),
     "wrongside": sub("            flag(cx - fx + k * sx, cy - fy + k * sy);\n            flag(cx - fx - k * sx, cy - fy - k * sy);\n",
                      "            flag(cx + fx + k * sx, cy + fy + k * sy);\n            flag(cx + fx - k * sx, cy + fy - k * sy);\n"),
-    "noself": sub("            // 刚停下的沙自己进名单：停下的地方前面要是空的，下一步还得掉。\n            // 挨着它的不用叫醒：多了一粒停着的沙，只会让别的沙更不能动，不会让哪粒能动\n            g.dirty = 1;\n            wakeList.push_back(static_cast<uint16_t>(index + 1));\n",
-                  ""),
+    "noself": lambda s: sub("        if (land(g, index, cpx, cpy)) {\n            g.dirty = 1;\n            wakeList.push_back(static_cast<uint16_t>(index + 1));\n",
+                            "        if (land(g, index, cpx, cpy)) {\n")(
+        sub("                // 刚停下的沙自己进名单：停下的地方前面要是空的，下一步还得掉。\n                // 挨着它的不用叫醒：多了一粒停着的沙，只会让别的沙更不能动，不会让哪粒能动\n                g.dirty = 1;\n                wakeList.push_back(static_cast<uint16_t>(index + 1));\n",
+            "")(s)),
     "dupflag": sub("        if (g.dirty) return;                          // 已经在名单上了\n", ""),
     "keepdirty": sub("        g.dirty = 0;\n        const int px = g.x >> 8, py = g.y >> 8;\n        if (!inside(px + fx, py + fy)) return;",
                      "        const int px = g.x >> 8, py = g.y >> 8;\n        if (!inside(px + fx, py + fy)) return;"),
@@ -123,12 +125,24 @@ MUTANTS = {
         "            }\n"
         "        }\n"
     ) + s[s.index("        return false;\n    }\n    SAND_INLINE bool park("):],
+    # ---- 飞着的沙一步挪几格 ----
+    "seg_blocked_fly": sub("                    stopNow = true;\n                    break;\n", "                    break;\n"),
+    "seg_nocheck": sub("            if (occupied(npx, npy)) {               // 要去的格子有停着的沙\n", "            if (false) {\n"),
+    "seg_incell_lost": sub("                cx = nx;                            // 这一小段还没跨出这一格，只在格子里往边上挪了一点\n                cy = ny;\n", ""),
+    "seg_blocked_home": sub("        if (!went) {\n            if (!stopNow) {", "        if (!went || stopNow) {\n            if (!stopNow) {"),
+    "reach_gravity": lambda s: sub("((ay * g.gravity * reach) >> 7)", "((ay * g.gravity) >> 7)")(
+        sub("((ax * g.gravity * reach) >> 7)", "((ax * g.gravity) >> 7)")(s)),      # 两个方向受的重力都没放大
+    "reach_push": sub("const int push = g.maxSpeed * p.flySpeed * p.startSpeed >> 8;", "const int push = g.maxSpeed * p.startSpeed >> 8;"),
+    "reach_slide": sub("const int k = slideScale(p.rest) * g.maxSpeed * p.flySpeed >> 8;", "const int k = slideScale(p.rest) * g.maxSpeed >> 8;"),
+    "reach_kick": sub("const int kick = (g.maxSpeed * p.flySpeed >> 1) + 1;", "const int kick = (g.maxSpeed >> 1) + 1;"),
+    "reach_jitter_y": sub("int vy = ((static_cast<int>(g.vy) * damp) >> 8) + ((ay * g.gravity * reach) >> 7) + (static_cast<int>(bits & mask) - j) * reach;",
+                       "int vy = ((static_cast<int>(g.vy) * damp) >> 8) + ((ay * g.gravity * reach) >> 7) + (static_cast<int>(bits & mask) - j);"),
     "noclip": sub("        if (vx > diag || vx < -diag) {", "        if (false) {"),
     "noclip2": sub("        } else if (vy > diag || vy < -diag) {", "        } else if (false) {"),
     "noclipboth": lambda s: sub("        } else if (vy > diag || vy < -diag) {", "        } else if (false) {")(
         sub("        if (vx > diag || vx < -diag) {", "        if (false) {")(s)),
     "nopause": sub("        if (g.delay) {                               // 还没轮到它动", "        if (false) {                               // 还没轮到它动"),
-    "nowall": sub("            stop = wall;                          // 还没跨出这一格。想出屏幕、被边挡住了的才要停", "            stop = false;"),
+    "nowall": sub("                stopNow = wall;                     // 想出屏幕、被边挡住了的才要停\n", "                stopNow = false;\n"),
     "noshare": sub("    SAND_INLINE bool freeFor(int px, int py) const { return isEmpty(px, py) && airborne[cell(px, py)] == 0; }",
                    "    SAND_INLINE bool freeFor(int px, int py) const { return false; }"),
     "diagonal": sub("    const bool vertical = g.ay >= g.ax ? g.ay >= -g.ax : -g.ay >= g.ax;\n    g.fx = vertical ? 0 : (g.ax > 0 ? 1 : -1);\n    g.fy = vertical ? (g.ay > 0 ? 1 : -1) : 0;",

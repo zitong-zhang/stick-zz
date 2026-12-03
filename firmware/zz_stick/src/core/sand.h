@@ -56,6 +56,8 @@ struct Params {
     int minGravity = 102;   // 每粒沙受的重力在 minGravity..154 之间（128 是 1 倍）
     int startDelay = 3;     // 前面空了之后，最多晚几步才开始掉（每粒沙不一样）。要是 2 的乘方减 1，道理同上
     int startSpeed = 85;    // 前面空了起飞时的初速度，是这粒沙最快速度的几分之几（255 是全速）
+    int flySpeed = 1;       // 飞着的沙一步最多挪几格（1 到 4）。1 是最初的一步一格。每粒沙的速度、受的重力、
+                            // 随机扰动、起飞和被甩的初速度都按它放大；位置是一小段一小段挪过去的（见 fly）
 };
 
 SAND_INLINE uint32_t nextRandom(uint32_t& state) {
@@ -293,6 +295,19 @@ SAND_FAST struct Field {
         linesStale_ = true;
         return found;
     }
+    // 检查用的：把第 index 粒停着的沙按 vx、vy（每步走多少，1 格 = 256）抛到空中，不等、不带别的初速度
+    void launch(size_t index, int vx, int vy) {
+        Grain& g = grains[index];
+        makeRoom(grains.size());
+        rebuildLines();                            // 起飞要改位图；还没走过帧的话位图没建
+        const int px = g.x >> 8, py = g.y >> 8;
+        takeOff(g, static_cast<uint16_t>(index), px, py);
+        enter(px, py);
+        g.vx = static_cast<int16_t>(vx);
+        g.vy = static_cast<int16_t>(vy);
+        g.delay = 0;
+        flyingCount = static_cast<int>(aloft.size());
+    }
     // 检查用的：停着的沙占了几格、数出来的在空中的粒数
     int registered() const {
         int n = 0;
@@ -461,7 +476,7 @@ private:
             // 不先跨这一步的话，重力很快把它拉得竖直，还没横着越过格子边就撞上托着它的那粒沙，落回原处。
             // 初速度的大小取这粒沙的最快速度，方向是 (侧面 rest 格, 往前 1 格)。那条斜线比 1 格长，
             // 两个分量要按比例缩小：斜线长度的倒数，事先算好，不在这里开平方
-            const int k = slideScale(p.rest) * g.maxSpeed >> 8;
+            const int k = slideScale(p.rest) * g.maxSpeed * p.flySpeed >> 8;
             g.vx = static_cast<int16_t>((s * sx * p.rest + fx) * k);
             g.vy = static_cast<int16_t>((s * sy * p.rest + fy) * k);
             g.delay = 0;
@@ -482,7 +497,7 @@ private:
         if (!inside(px + fx, py + fy)) return;       // 顶着屏幕边
         if (isEmpty(px + fx, py + fy)) {              // 前面空了：掉下去
             // 初速度：带一点的话，它离开这一格更快，压在它后面的沙就能早点露出来。自由落体时要的是从慢到快，所以只带一点
-            const int push = g.maxSpeed * p.startSpeed >> 8;
+            const int push = g.maxSpeed * p.flySpeed * p.startSpeed >> 8;
             g.vx = static_cast<int16_t>(fx * push);
             g.vy = static_cast<int16_t>(fy * push);
             g.delay = static_cast<uint8_t>(nextRandom(rng) & p.startDelay);
@@ -617,7 +632,7 @@ private:
             g.flying = 1;
             g.dirty = 0;
             g.delay = 0;
-            const int kick = (g.maxSpeed >> 1) + 1;          // 朝哪边、多快都随机，最大是这粒沙最快速度的一半
+            const int kick = (g.maxSpeed * p.flySpeed >> 1) + 1;   // 朝哪边、多快都随机，最大是这粒沙最快速度的一半
             g.vx = static_cast<int16_t>(static_cast<int>(nextRandom(rng) % static_cast<uint32_t>(2 * kick + 1)) - kick);
             g.vy = static_cast<int16_t>(static_cast<int>(nextRandom(rng) % static_cast<uint32_t>(2 * kick + 1)) - kick);
             enter(g.x >> 8, g.y >> 8);
@@ -629,22 +644,25 @@ private:
     }
 
     // 在空中的一粒沙走一步：速度加上重力、减一点、加一点乱动，限到这粒沙自己的最快速度，再挪。
-    // 撞上停着的沙或者屏幕边就停下（见 land）。挪了格子或者停下了，就给 moved 加一
+    // 一步最多挪 flySpeed 格，是沿着路一小段一小段挪过去的（每段最多 1 格），每一段都看要去的格子有没有停着的沙：
+    // 撞上停着的沙或者屏幕边就停下（见 land），停在前头走过的最后一格上。挪了或者停下了，就给 moved 加一
     SAND_INLINE void fly(Grain& g, uint16_t index, int ax, int ay, uint32_t mask, int xMax, int yMax, int& moved) {
         const int j = p.jitter, damp = p.damping;
+        const int reach = p.flySpeed < 1 ? 1 : p.flySpeed > 4 ? 4 : p.flySpeed;   // 一步最多挪几格
         const int opx = g.x >> 8, opy = g.y >> 8;
         if (g.delay) {                               // 还没轮到它动（这一步就耗掉最后一次等待的，接着往下飞）
             --g.delay;
             if (g.delay) return;
         }
         // 两个分量各自不超过这粒沙的最快速度；两个都大的时候（斜着飞）各压到它的 0.707 倍，
-        // 合起来还是不超过最快速度。这样限，一步里每个方向最多挪一格。
+        // 合起来还是不超过最快速度。这样限，一小段里每个方向最多挪一格。
         // （按速度的大小来限要开平方，这颗芯片的浮点单元没有这条指令，每粒沙每步开一次太慢）
+        // 重力、扰动、最快速度都按 reach 放大：一步挪 reach 格，就像时间走了 reach 步，只是每一步只算一次速度
         uint32_t bits = nextRandom(rng);
-        int vx = ((static_cast<int>(g.vx) * damp) >> 8) + ((ax * g.gravity) >> 7) + static_cast<int>(bits & mask) - j;
+        int vx = ((static_cast<int>(g.vx) * damp) >> 8) + ((ax * g.gravity * reach) >> 7) + (static_cast<int>(bits & mask) - j) * reach;
         bits >>= 16;
-        int vy = ((static_cast<int>(g.vy) * damp) >> 8) + ((ay * g.gravity) >> 7) + static_cast<int>(bits & mask) - j;
-        const int ms = g.maxSpeed;
+        int vy = ((static_cast<int>(g.vy) * damp) >> 8) + ((ay * g.gravity * reach) >> 7) + (static_cast<int>(bits & mask) - j) * reach;
+        const int ms = g.maxSpeed * reach;
         const int diag = ms * 181 >> 8;                // 181/256 约等于 0.707
         if (vx > diag || vx < -diag) {
             if (vy > diag || vy < -diag) {
@@ -658,49 +676,84 @@ private:
         }
         g.vx = static_cast<int16_t>(vx);
         g.vy = static_cast<int16_t>(vy);
-        int32_t nx = g.x + vx, ny = g.y + vy;     // 想去的位置
-        bool wall = false;
-        if (nx < 0) { nx = 0; wall = true; }
-        else if (nx > xMax) { nx = xMax; wall = true; }
-        if (ny < 0) { ny = 0; wall = true; }
-        else if (ny > yMax) { ny = yMax; wall = true; }
-        int npx = nx >> 8, npy = ny >> 8;
-        bool stop = false;
-        if (npx == opx && npy == opy) {
-            stop = wall;                          // 还没跨出这一格。想出屏幕、被边挡住了的才要停
-        } else if (occupied(npx, npy)) {          // 要去的格子有停着的沙
-            bool slipped = false;
-            if (npx != opx && npy != opy) {       // 斜着撞上：试着只走一个轴
-                const bool xFirst = std::abs(vx) >= std::abs(vy);
-                for (int t = 0; t < 2 && !slipped; ++t) {
-                    const bool tryX = (t == 0) == xFirst;
-                    const int cx = tryX ? npx : opx, cy = tryX ? opy : npy;
-                    if (occupied(cx, cy)) continue;
-                    if (tryX) ny = g.y; else nx = g.x;
-                    npx = cx;
-                    npy = cy;
-                    slipped = true;
+        // 位置：一小段一小段地挪。第 k 段的终点在整步的 k/reach 处，用 256/reach 的倒数乘出来，不做除法
+        // （这颗芯片上除法是软件算的）
+        static constexpr uint16_t kShare[5] = {0, 256, 128, 85, 64};
+        int32_t cx = g.x, cy = g.y;                 // 到现在挪到哪了
+        int cpx = opx, cpy = opy;
+        bool stopNow = false, went = false;         // 这一步走完要停下；有没有挪出原来那一格
+        for (int k = 1, part = kShare[reach]; k <= reach && !stopNow; ++k, part += kShare[reach]) {
+            const bool last = k == reach;
+            int32_t nx = last ? g.x + vx : g.x + ((vx * part) >> 8);   // 这一小段想到哪
+            int32_t ny = last ? g.y + vy : g.y + ((vy * part) >> 8);
+            bool wall = false;
+            if (nx < 0) { nx = 0; wall = true; }
+            else if (nx > xMax) { nx = xMax; wall = true; }
+            if (ny < 0) { ny = 0; wall = true; }
+            else if (ny > yMax) { ny = yMax; wall = true; }
+            int npx = nx >> 8, npy = ny >> 8;
+            if (npx == cpx && npy == cpy) {
+                cx = nx;                            // 这一小段还没跨出这一格，只在格子里往边上挪了一点
+                cy = ny;
+                stopNow = wall;                     // 想出屏幕、被边挡住了的才要停
+                continue;
+            }
+            if (occupied(npx, npy)) {               // 要去的格子有停着的沙
+                bool slipped = false;
+                if (npx != cpx && npy != cpy) {     // 斜着撞上：试着只走一个轴
+                    const bool xFirst = std::abs(vx) >= std::abs(vy);
+                    for (int t = 0; t < 2 && !slipped; ++t) {
+                        const bool tryX = (t == 0) == xFirst;
+                        const int ox = tryX ? npx : cpx, oy = tryX ? cpy : npy;
+                        if (occupied(ox, oy)) continue;
+                        if (tryX) ny = cy; else nx = cx;
+                        npx = ox;
+                        npy = oy;
+                        slipped = true;
+                    }
+                }
+                if (!slipped) {                     // 哪边都走不了：停在前头走过的最后一格上
+                    stopNow = true;
+                    break;
                 }
             }
-            stop = !slipped;
+            cx = nx;                                // 这一小段走成了
+            cy = ny;
+            cpx = npx;
+            cpy = npy;
+            went = true;
         }
-        if (!stop) {
-            leave(opx, opy);
-            g.x = static_cast<int16_t>(nx);
-            g.y = static_cast<int16_t>(ny);
-            enter(npx, npy);
-            ++moved;
+        if (!went) {
+            if (!stopNow) {                         // 还在这一格里，只挪了不到一格
+                g.x = static_cast<int16_t>(cx);
+                g.y = static_cast<int16_t>(cy);
+                ++moved;
+                return;
+            }
+            leave(opx, opy);                        // 一步都没挪出去就撞上了：在原来那一格停下
+            if (land(g, index, opx, opy)) {
+                ++moved;
+                // 刚停下的沙自己进名单：停下的地方前面要是空的，下一步还得掉。
+                // 挨着它的不用叫醒：多了一粒停着的沙，只会让别的沙更不能动，不会让哪粒能动
+                g.dirty = 1;
+                wakeList.push_back(static_cast<uint16_t>(index + 1));
+            } else {
+                enter(opx, opy);                    // 没停成：还在空中
+            }
             return;
         }
-        leave(opx, opy);                          // 不在空中了
-        if (land(g, index, opx, opy)) {
-            ++moved;
-            // 刚停下的沙自己进名单：停下的地方前面要是空的，下一步还得掉。
-            // 挨着它的不用叫醒：多了一粒停着的沙，只会让别的沙更不能动，不会让哪粒能动
+        leave(opx, opy);
+        g.x = static_cast<int16_t>(cx);
+        g.y = static_cast<int16_t>(cy);
+        enter(cpx, cpy);
+        ++moved;
+        if (!stopNow) return;
+        leave(cpx, cpy);                            // 不在空中了
+        if (land(g, index, cpx, cpy)) {
             g.dirty = 1;
             wakeList.push_back(static_cast<uint16_t>(index + 1));
         } else {
-            enter(opx, opy);                      // 没停成：还在空中
+            enter(cpx, cpy);                        // 没停成：还在空中
         }
     }
 
