@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# 沙子（core/sand.h）的变异测试：把实现故意改坏几十处，每一处都编译、跑一遍主机测试，看测试报不报。
+# 沙子的变异测试：把实现故意改坏几十处，每一处都编译、跑一遍主机测试，看测试报不报。
+# 改的是 core/sand.h；写成 ("sand_sound.h", 改坏函数) 的改 core/sand_sound.h。
 #
 #   用法：python3 firmware/test/mutate_sand.py [只跑名字带这个词的]
 #
@@ -46,8 +47,8 @@ MUTANTS = {
     "nosides": cut("        for (int k = 1; k <= p.rest; ++k) {\n            flag(cx + k * sx, cy + k * sy);", "    }\n    SAND_INLINE void flag("),
     "wrongside": sub("            flag(cx - fx + k * sx, cy - fy + k * sy);\n            flag(cx - fx - k * sx, cy - fy - k * sy);\n",
                      "            flag(cx + fx + k * sx, cy + fy + k * sy);\n            flag(cx + fx - k * sx, cy + fy - k * sy);\n"),
-    "noself": lambda s: sub("        if (land(g, index, cpx, cpy)) {\n            g.dirty = 1;\n            wakeList.push_back(static_cast<uint16_t>(index + 1));\n",
-                            "        if (land(g, index, cpx, cpy)) {\n")(
+    "noself": lambda s: sub("        if (land(g, index, cpx, cpy)) {\n            g.dirty = 1;\n            ++landedCount;\n            wakeList.push_back(static_cast<uint16_t>(index + 1));\n",
+                            "        if (land(g, index, cpx, cpy)) {\n            ++landedCount;\n")(
         sub("                // 刚停下的沙自己进名单：停下的地方前面要是空的，下一步还得掉。\n                // 挨着它的不用叫醒：多了一粒停着的沙，只会让别的沙更不能动，不会让哪粒能动\n                g.dirty = 1;\n                wakeList.push_back(static_cast<uint16_t>(index + 1));\n",
             "")(s)),
     "dupflag": sub("        if (g.dirty) return;                          // 已经在名单上了\n", ""),
@@ -137,6 +138,19 @@ MUTANTS = {
     "reach_kick": sub("const int kick = (g.maxSpeed * p.flySpeed >> 1) + 1;", "const int kick = (g.maxSpeed >> 1) + 1;"),
     "reach_jitter_y": sub("int vy = ((static_cast<int>(g.vy) * damp) >> 8) + ((ay * g.gravity * reach) >> 7) + (static_cast<int>(bits & mask) - j) * reach;",
                        "int vy = ((static_cast<int>(g.vy) * damp) >> 8) + ((ay * g.gravity * reach) >> 7) + (static_cast<int>(bits & mask) - j);"),
+    # ---- 落地的计数（给声音用的） ----
+    "nolanded_stop": sub("                ++moved;\n                ++landedCount;\n", "                ++moved;\n"),
+    "nolanded_moved": sub("            g.dirty = 1;\n            ++landedCount;\n", "            g.dirty = 1;\n"),
+    # ---- 声音该多响（core/sand_sound.h） ----
+    "snd_nofade": ("sand_sound.h", sub("const float tau = target > level_ ? p.riseMs : p.fallMs;", "const float tau = p.riseMs;")),
+    "snd_fade_fast": ("sand_sound.h", sub("const float tau = target > level_ ? p.riseMs : p.fallMs;", "const float tau = p.fallMs;")),
+    "snd_nostop": ("sand_sound.h", sub("            if (quietMs_ >= p.stopMs) playing_ = false;\n", "")),
+    "snd_nocap": ("sand_sound.h", sub("std::min(1.0f, static_cast<float>(std::max(landed, 0)) / static_cast<float>(std::max(p.full, 1)))",
+                                      "static_cast<float>(std::max(landed, 0)) / static_cast<float>(std::max(p.full, 1))")),
+    "snd_never": ("sand_sound.h", sub("            playing_ = true;\n", "")),
+    "snd_noreset": ("sand_sound.h", sub("        level_ = 0.0f;\n        quietMs_ = 0.0f;\n        playing_ = false;\n", "")),
+    "snd_noquiet": ("sand_sound.h", sub("            quietMs_ = 0.0f;\n            playing_ = true;\n", "            playing_ = true;\n")),
+    "snd_always": ("sand_sound.h", sub("static_cast<float>(std::max(landed, 0))", "static_cast<float>(std::max(landed, 0) + 120)")),
     "noclip": sub("        if (vx > diag || vx < -diag) {", "        if (false) {"),
     "noclip2": sub("        } else if (vy > diag || vy < -diag) {", "        } else if (false) {"),
     "noclipboth": lambda s: sub("        } else if (vy > diag || vy < -diag) {", "        } else if (false) {")(
@@ -162,8 +176,8 @@ MUTANTS = {
 def run(name):
     """改坏一处，编译，跑主机测试。返回（抓到没有， 一句话）。抓到没有是 caught、missed、broken 之一：
     broken 是这一处改坏项本身有问题（锚点对不上、编译不过），要改改坏项"""
-    apply = MUTANTS[name]
-    src = open(src_path, encoding="utf-8").read()
+    target, apply = MUTANTS[name] if isinstance(MUTANTS[name], tuple) else ("sand.h", MUTANTS[name])
+    src = open(os.path.join(SRC, "core", target), encoding="utf-8").read()
     d = os.path.join(work, name)
     os.makedirs(os.path.join(d, "core"), exist_ok=True)
     try:
@@ -172,7 +186,7 @@ def run(name):
         return "broken", "改坏脚本出错：%s" % e
     if out == src:
         return "broken", "改动没有生效"
-    open(os.path.join(d, "core", "sand.h"), "w", encoding="utf-8").write(out)
+    open(os.path.join(d, "core", target), "w", encoding="utf-8").write(out)
     exe = os.path.join(d, "t")
     c = subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-I" + d, "-I" + SRC,
                         os.path.join(ROOT, "firmware", "test", "test_core.cpp"), "-o", exe], capture_output=True)

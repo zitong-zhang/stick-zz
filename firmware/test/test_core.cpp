@@ -12,6 +12,7 @@
 #include "core/lineframer.h"
 #include "core/press.h"
 #include "core/sand.h"
+#include "core/sand_sound.h"
 #include "assets/sand_wav.h"
 #include "core/textscroll.h"
 #include "core/muyu_art.h"
@@ -687,6 +688,125 @@ void test_sand_blocked_ahead() {
     }
 }
 
+// 每一帧落地的沙粒数（给声音用的）：在空中飞的时候是 0，停下来的那一帧是 1，之后又是 0。平放时被就地按停的不算。
+// 两种停下都要算：撞到屏幕边停在原来那一格；挪出去一格、被下一格挡住，停在前头走过的那一格
+void test_sand_landed_count() {
+    SandRun run;
+    auto& f = run.field;
+    f.p.steps = 1;
+    f.p.minSpeed = 255;
+    CHECK(f.place(60, 0, 1));
+    f.launch(0, 0, 0);                                  // 从顶上掉下去
+    int landedFrames = 0, steps = 0;
+    while (steps < 100 && !(steps > 0 && f.grains[0].flying == 0)) {
+        f.frame(-0.03f, 0.97f, false);
+        ++steps;
+        if (f.landedCount) {
+            CHECK(f.landedCount == 1);
+            ++landedFrames;
+        }
+    }
+    CHECK(landedFrames == 1);
+    CHECK(f.grains[0].flying == 0);
+    f.frame(-0.03f, 0.97f, false);
+    CHECK(f.landedCount == 0);                          // 停稳了就没有
+    // 平放：在空中的沙被就地按停，不算落地
+    CHECK(f.place(30, 10, 1));
+    f.launch(1, 0, 0);
+    f.frame(0.97f, 0.03f, false);                       // 重力横过来了：两粒都往右飞
+    CHECK(f.grains[1].flying == 1);
+    f.frame(0.02f, 0.02f, false);                       // 平放
+    CHECK(f.grains[1].flying == 0);
+    CHECK(f.landedCount == 0);
+    sandCheck(run, 2);
+    // 挪出去一格、被下一格挡住：一步挪 2 格，第 1 格空、第 2 格有沙，停在第 1 格上
+    SandRun run2;
+    auto& f2 = run2.field;
+    f2.p.steps = 1;
+    f2.p.minSpeed = 255;
+    CHECK(f2.place(60, 64, 1));
+    for (int x = 56; x <= 64; ++x) CHECK(f2.place(x, 66, 1));
+    f2.launch(0, 0, 600);
+    f2.frame(-0.03f, 0.97f, false);
+    CHECK(f2.grains[0].flying == 0 && (f2.grains[0].y >> 8) == 65);
+    CHECK(f2.landedCount == 1);
+    f2.frame(-0.03f, 0.97f, false);
+    CHECK(f2.landedCount == 0);
+    sandCheck(run2, 10);
+}
+
+// 沙子的声音该多响：跟着每一帧落地的沙粒数走。没沙落地就不出声也不放；有落地就开始放；落地越多越响，到上限为止；
+// 落地停了以后淡下去，过了半秒把这一路关掉；再有沙落地又放。帧长变了，淡下去用的时间差不多
+void test_sand_sound_level() {
+    sand::SoundLevel s;
+    CHECK(!s.playing());
+    CHECK(s.update(0, 30) == 0);
+    CHECK(!s.playing());                                // 一直没动：不放、不响
+    CHECK(s.update(3, 30) > 0);
+    CHECK(s.playing());                                 // 有沙落地：开始放
+    int last = 0;
+    bool rising = true;
+    int atFull = 0;
+    for (int landed : {1, 5, 20, 60, 120}) {            // 落地越多越响，一直到 full 为止
+        sand::SoundLevel t;
+        const int v = t.update(landed, 30);
+        if (v <= last) rising = false;
+        last = v;
+        atFull = v;
+    }
+    CHECK(rising);
+    {
+        sand::SoundLevel t;
+        CHECK(t.update(400, 30) == atFull);             // 比 full 还多：不再涨
+    }
+    sand::SoundLevel full;
+    int v = 0;
+    for (int i = 0; i < 40; ++i) v = full.update(400, 30);
+    CHECK(v == full.p.ceiling);                         // 到上限就不再涨
+    CHECK(full.update(100000, 30) == full.p.ceiling);
+    // 落地停了：一帧比一帧小，淡到 0，再过半秒 playing 变成假
+    sand::SoundLevel f;
+    for (int i = 0; i < 40; ++i) f.update(400, 30);
+    int prev = f.update(0, 30);
+    CHECK(prev > 0 && prev < f.p.ceiling);
+    int frames = 0;
+    while (f.playing() && frames < 200) {
+        const int now = f.update(0, 30);
+        CHECK(now <= prev);
+        prev = now;
+        ++frames;
+    }
+    if (frames < 30 || frames > 55) printf("  声音淡到关掉用了 %d 帧（30 毫秒一帧）\n", frames);
+    CHECK(!f.playing());
+    CHECK(prev == 0);
+    CHECK(frames >= 30 && frames <= 55);                // 淡出 150 毫秒的时间常数，加上 500 毫秒：30 毫秒一帧是 40 多帧
+    // 帧长变成 60 毫秒：用的帧数少一半，时间差不多
+    sand::SoundLevel g;
+    for (int i = 0; i < 20; ++i) g.update(400, 60);
+    int gframes = 0;
+    while (g.playing() && gframes < 200) {
+        g.update(0, 60);
+        ++gframes;
+    }
+    if (gframes < 15 || frames < gframes * 15 / 10) printf("  60 毫秒一帧：声音淡到关掉用了 %d 帧，30 毫秒一帧是 %d 帧\n", gframes, frames);
+    CHECK(gframes >= 15);                               // 60 毫秒一帧是 20 多帧
+    CHECK(frames >= gframes * 15 / 10);                 // 不到 30 毫秒一帧的三分之二
+    // 关掉之后又有沙落地：重新放；再淡下去，还是要过半秒才关（不是一没声就关）
+    CHECK(f.update(50, 30) > 0 && f.playing());
+    for (int i = 0; i < 40; ++i) f.update(400, 30);
+    f.update(0, 30);
+    int again = 0;
+    while (f.playing() && again < 200) {
+        f.update(0, 30);
+        ++again;
+    }
+    if (again != frames) printf("  第二次淡到关掉用了 %d 帧，第一次是 %d 帧\n", again, frames);
+    CHECK(again == frames);
+    CHECK(full.playing() && full.level() > 0.9f);
+    full.reset();                                      // 归零：正响着的时候归零，要马上不放、不响
+    CHECK(!full.playing() && full.level() == 0.0f && full.update(0, 30) == 0);
+}
+
 // 一步挪 2 到 4 格，掉下来得明显快：进小程序洒下来那一屏，落稳用的帧数大致按倍数缩。
 // 12-03 在 Mac 上量的（20 个种子）：1 格 42 帧，2 格 22，3 格 15，4 格 12。
 // 这里只卡「快了多少」的下限，不卡具体几帧（和种子有关）：N 格用的帧数要少于 1 格的 (1/N + 0.25) 倍。
@@ -1104,6 +1224,8 @@ int main() {
     test_sand_block();
     test_sand_one_cell();
     test_sand_blocked_ahead();
+    test_sand_landed_count();
+    test_sand_sound_level();
     test_sand_fall_speed();
     test_sand_no_push();
     test_sand_screen();

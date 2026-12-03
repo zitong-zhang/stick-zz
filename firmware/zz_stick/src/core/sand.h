@@ -232,6 +232,7 @@ SAND_FAST struct Field {
 
     // 走一帧。gx、gy 是重力沿屏幕 x、y 的分量（单位 g）。kick：这一帧设备被甩了一下
     void frame(float gx, float gy, bool kick) {
+        landedCount = 0;
         if (std::sqrt(gx * gx + gy * gy) < 0.3f) {    // 平放着：这点分量不当重力。在空中的沙就地停下，沙悬着不动
             direction_ = 0;
             landAll();
@@ -254,6 +255,7 @@ SAND_FAST struct Field {
     int awake = 0;                                   // 上一步走完，挪过格子的沙粒数
     int flyingCount = 0;                             // 在空中的沙粒数
     long landLooks = 0;                              // 检查用的：找空格子的时候一共看了多少格（每看一格加一）
+    int landedCount = 0;                             // 这一帧里落地的沙粒数（在空中的沙停下来的几次）。给声音用的，每帧开头归零
 
     // 检查用的。按 gx、gy 这个重力，停着的沙里“现在就能动”的是指：前面空了，或者能往侧面滑。
     //   restless()：这样的沙有几粒。沙停稳之后应该是 0。
@@ -740,6 +742,7 @@ private:
             leave(opx, opy);                        // 一步都没挪出去就撞上了：在原来那一格停下
             if (land(g, index, opx, opy)) {
                 ++moved;
+                ++landedCount;
                 // 刚停下的沙自己进名单：停下的地方前面要是空的，下一步还得掉。
                 // 挨着它的不用叫醒：多了一粒停着的沙，只会让别的沙更不能动，不会让哪粒能动
                 g.dirty = 1;
@@ -758,6 +761,7 @@ private:
         leave(cpx, cpy);                            // 不在空中了
         if (land(g, index, cpx, cpy)) {
             g.dirty = 1;
+            ++landedCount;
             wakeList.push_back(static_cast<uint16_t>(index + 1));
         } else {
             enter(cpx, cpy);                        // 没停成：还在空中
