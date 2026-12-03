@@ -744,21 +744,23 @@ void test_sand_sound_level() {
     CHECK(!s.playing());                                // 一直没动：不放、不响
     CHECK(s.update(3, 30) > 0);
     CHECK(s.playing());                                 // 有沙落地：开始放
+    // 落地越多越响，一直到 full 为止。持续同一个落地数走上几十帧之后的稳态音量
+    auto steady = [](int landed) { sand::SoundLevel t; int v = 0; for (int i = 0; i < 60; ++i) v = t.update(landed, 30); return v; };
     int last = 0;
     bool rising = true;
-    int atFull = 0;
-    for (int landed : {1, 5, 20, 60, 120}) {            // 落地越多越响，一直到 full 为止
-        sand::SoundLevel t;
-        const int v = t.update(landed, 30);
+    for (int landed : {5, 20, 60, 120, 400}) {
+        const int v = steady(landed);
         if (v <= last) rising = false;
         last = v;
-        atFull = v;
     }
     CHECK(rising);
-    {
-        sand::SoundLevel t;
-        CHECK(t.update(400, 30) == atFull);             // 比 full 还多：不再涨
-    }
+    CHECK(steady(5000) == last);                        // 比 full 还多：不再涨
+    // 动得多少要听得出差别：洒下来一屏的时候一帧中位 190 粒落地，响到一半上下；猛砸、猛流才到头；只剩三两粒在滚，很轻
+    const int mid = steady(190);
+    if (mid * 10 < last * 4 || mid * 10 > last * 6) printf("  一帧 190 粒落地：音量 %d，最响 %d\n", mid, last);
+    CHECK(mid * 10 >= last * 4 && mid * 10 <= last * 6);
+    CHECK(steady(430) == last);                         // 一帧 430 粒：到头
+    CHECK(steady(3) <= last * 2 / 100);
     sand::SoundLevel full;
     int v = 0;
     for (int i = 0; i < 40; ++i) v = full.update(400, 30);

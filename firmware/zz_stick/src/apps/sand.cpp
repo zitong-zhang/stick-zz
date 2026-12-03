@@ -12,6 +12,9 @@
 // 内存：沙子的数组要内部内存 64KB 上下（见 internal_alloc.h）。进了这个小程序才建，退出去就放掉，
 // 下次进来重新铺一屏。不然切回 zz 对讲之后，它处理蓝牙消息的内存就被沙子占着
 //
+// 声音：一段能无缝循环的沙沙声（assets/sand_wav.h，tools/make_sand_sound.py 生成）在扬声器的第 7 路上循环放，
+// 每帧按这一帧落地的沙粒数调这一路的音量（core/sand_sound.h），静下来半秒就停。在空中的沙不出声，落到底才响
+//
 // 怎么画在 sand_screen：整块屏幕先画在内存画布上，只把变了的格子写进去，再整块推到屏幕。
 // 一帧走了 3 步，要报告的是“上次报告之后变了的格子”，不是“最后一步变了的格子”（见 core/sand.h 的 reportChanges）。
 // 沙子停住、方向没变的时候一步都不走，也不推，不占 CPU
@@ -24,7 +27,11 @@
 #include "app.h"
 #include "internal_alloc.h"
 #include "sand_screen.h"
+#include "../assets/sand_wav.h"
 #include "../core/sand.h"
+#include "../core/sand_sound.h"
+
+void sandSoundTick(uint32_t now, int landed);      // 定义在文件后面（主程序里的临时诊断也要调它）
 
 namespace {
 
@@ -40,9 +47,16 @@ uint32_t g_longestFrame = 0;      // 这一秒里最忙的一帧用了多少微�
 uint32_t g_longestPush = 0;       // 这一秒里往屏幕上推得最久的一次用了多少微秒
 int g_longestAir = 0;             // 这一秒里在空中的沙最多有多少
 
+constexpr uint8_t kSoundChannel = 7;         // 沙子的声音独占扬声器的一路。库一共 8 路（0 到 7）；
+                                            // 自动挑通道的声音（提示音、木鱼声）从 7 往下找空路，会落到别的路上
+sand::SoundLevel g_sound;
+uint32_t g_prevTick = 0;         // 上一次走物理帧是什么时候：算这一帧有多久
+
 unsigned long millisOf(uint32_t microsValue) { return microsValue / 1000; }
 
 void enter() {
+    g_sound.reset();                          // 声音从不出声开始；上一回的在退出的时候已经停了
+    g_prevTick = 0;
     g_sand.scatter(esp_random(), kDensity);   // 每次进来都铺一屏新的
     g_tilt = sand::Tilt{};                    // 读数重新取：上一次读数离现在太久了，拿它比会以为设备被甩了一下
     sand_screen::begin();
@@ -56,8 +70,9 @@ void enter() {
     g_longestAir = 0;
 }
 
-// 退出去：把沙子和它的数组全放掉，内部内存留给别的小程序
+// 退出去：把沙子和它的数组全放掉，内部内存留给别的小程序；把声音这一路停掉
 void exit() {
+    M5.Speaker.stop(kSoundChannel);
     g_sand = sand_screen::SandField(sand_screen::kCols, sand_screen::kRows);
     Serial.printf("sand: released free=%u\n", ESP.getFreeHeap());
 }
@@ -77,11 +92,15 @@ void tick(uint32_t now) {
     g_lastFrame = now;
     const uint32_t started = micros();
     float ax = 0, ay = 0, az = 0;
+    bool stepped = false;
     if (M5.Imu.getAccelData(&ax, &ay, &az)) {
         g_tilt.update(ax, ay);
         g_sand.frame(g_tilt.gx, g_tilt.gy, g_tilt.kick);
+        stepped = true;
     }
     sand_screen::drawChanges(g_sand);
+    // 没走物理的那一帧按「没有沙落地」算，声音才会淡下去
+    sandSoundTick(now, stepped ? g_sand.landedCount : 0);
     ++g_frames;
     g_longestFrame = std::max(g_longestFrame, micros() - started);
     g_longestPush = std::max(g_longestPush, sand_screen::pushMicros());
@@ -89,6 +108,21 @@ void tick(uint32_t now) {
 }
 
 }  // namespace
+
+// 这一路的音量跟着这一帧落地的沙粒数走；该放就开始放，该停就停。每帧调一次。
+// 不放在匿名名字空间里：主程序里的临时诊断要调它，和小程序走同一条路
+void sandSoundTick(uint32_t now, int landed) {
+    const float frameMs = g_prevTick ? static_cast<float>(now - g_prevTick) : 30.0f;
+    g_prevTick = now;
+    const bool wasPlaying = g_sound.playing();
+    const uint8_t volume = g_sound.update(landed, frameMs);
+    if (g_sound.playing()) {
+        M5.Speaker.setChannelVolume(kSoundChannel, volume);
+        if (!wasPlaying) M5.Speaker.playWav(kSandA, kSandALen, 0, kSoundChannel);   // 重复次数给 0：一直循环
+    } else if (wasPlaying) {
+        M5.Speaker.stop(kSoundChannel);        // 静了一阵了，把这一路停掉，后台不用再白 mix 一路静音
+    }
+}
 
 static_assert(std::is_move_assignable<sand_screen::SandField>::value, "退出去的时候要把它整个换成一个新的");
 App sandApp = {"sand", "沙子", enter, exit, tick, nullptr, nullptr, nullptr};
