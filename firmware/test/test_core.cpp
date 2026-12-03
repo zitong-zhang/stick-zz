@@ -382,7 +382,7 @@ void sandCheck(const SandRun& run, int expected) {
     CHECK(unregistered == 0);                              // 停着的沙都登记了
     if (f.registered() != stopped) { printf("  登记了 %d 格，停着的沙 %d 粒\n", f.registered(), stopped); CHECK(false); }
     CHECK(f.airborneTotal() == static_cast<int>(f.grains.size()) - stopped);
-    const int lineErrors = f.lineErrors();            // 每条线上记的“停了几粒、从哪起有空格”和实际一样
+    const int lineErrors = f.lineErrors();            // 每条线的位图（哪些格子空着）和实际一样
     if (lineErrors) printf("  有 %d 格的位图和实际对不上（位图里记着空的可不空，或者反过来）\n", lineErrors);
     CHECK(lineErrors == 0);
 }
@@ -418,7 +418,7 @@ void test_sand_fall() {
     CHECK(mostAir > n * 9 / 10);
     CHECK(move[0] < move[3] && move[1] < move[3]);         // 头两帧比第四帧慢：在加速
     const int settled = run.settle(400);
-    CHECK(settled >= 0 && settled < 60);                   // 不到两秒落定
+    CHECK(settled >= 0 && settled < 40);                   // 一秒多落定（2 格时量出来 21 帧，1 格时是 42 帧）
     sandCheck(run, n);
     CHECK(run.centroid().second > 67 * 0.6);               // 都落到了下面
     CHECK(run.rowLoad(66) > 120 * 9 / 10);                 // 最底下那一行基本铺满
@@ -438,10 +438,10 @@ void test_sand_fall() {
         sandCheck(run, n);
     }
     if (mostRows <= rowsStill + 13) printf("  颠倒时最厚 %d 行，落定时 %d 行\n", mostRows, rowsStill);
-    CHECK(mostRows > rowsStill + 13);                      // 下落中比落定时厚得多：散开了。
+    CHECK(mostRows > rowsStill + 13);                      // 下落中比落定时厚得多：散开了（2 格时量出来 46 行对 30 行，1 格时 48 对 28）。
                                                             // （每粒沙的最快速度都设成一样的话，只厚 8 行左右）
     const int flipped = run.settle(400);
-    CHECK(flipped >= 0 && flipped < 60);
+    CHECK(flipped >= 0 && flipped < 40);                   // 2 格时量出来转完 20 帧落定
     sandCheck(run, n);
     CHECK(run.centroid().second < 67 * 0.4);               // 都到了上面
     CHECK(run.rows() <= rowsStill + 3);                    // 落定之后又是一层
@@ -455,22 +455,22 @@ void test_sand_turn() {
     CHECK(run.settle(400) >= 0);
     run.turn(0.0f, -0.90f);                                // 重力向左
     int frames = run.settle(600);
-    CHECK(frames >= 0 && frames < 200);
+    CHECK(frames >= 0 && frames < 150);                     // 2 格时量出来 81 帧
     sandCheck(run, n);
     CHECK(run.centroid().first < 60);                      // 都流到了左边
     run.turn(-0.97f, 0.0f);                                // 向上
     frames = run.settle(600);
-    CHECK(frames >= 0 && frames < 200);
+    CHECK(frames >= 0 && frames < 150);                     // 78 帧
     sandCheck(run, n);
     CHECK(run.centroid().second < 33);
     run.turn(-0.08f, 0.90f);                               // 向右。这是连着转的第三次，沙块的位置最不顺，流得最慢
     frames = run.settle(600);
-    CHECK(frames >= 0 && frames < 300);
+    CHECK(frames >= 0 && frames < 200);                    // 117 帧
     sandCheck(run, n);
     CHECK(run.centroid().first > 60);
     run.turn(0.97f, -0.03f);                               // 向下
     frames = run.settle(600);
-    CHECK(frames >= 0 && frames < 200);
+    CHECK(frames >= 0 && frames < 150);                     // 63 帧
     sandCheck(run, n);
     CHECK(run.centroid().second > 33);
 }
@@ -542,10 +542,14 @@ void test_sand_kick() {
     const int n = static_cast<int>(run.field.grains.size());
     CHECK(run.settle(400) >= 0);
     CHECK(run.kicks == 0);
+    run.field.p.steps = 1;                                  // 甩的这一帧拆成三步看：沙飞得快，一帧走完已经有几百粒撞到边落回去了
     run.rx = 2.5f; run.ry = 0.3f;                          // 读数跳了
     run.one();
     CHECK(run.kicks == 1);
-    CHECK(run.field.flyingCount > n * 9 / 10);              // 九成以上抛到空中（这一帧里已经有几十粒撞到边落回去了）
+    CHECK(run.field.flyingCount > n * 9 / 10);              // 九成以上抛到空中（这一步里已经有几十粒撞到边落回去了）
+    run.one();
+    run.one();                                             // 这一帧剩下的两步
+    run.field.p.steps = 3;
     for (int i = 0; i < 10; ++i) {
         run.rx = -2.5f; run.ry = 0.3f; run.one();
         run.rx = 2.5f; run.ry = 0.3f; run.one();
@@ -904,6 +908,7 @@ void test_sand_yield_order() {
 // 直接找到离自己最近的空格，找格子的先后一点没变。
 // shakeWorst 按一种晃法晃 20 秒，返回找空格子最忙的一帧看了多少格；顺带每 50 帧查一遍沙屏自洽和位图。
 // 它的读数在 SandRun 的 rx、ry 上跳，每帧都换成新的（±2.5g），是照着晃得很凶的情形造的
+int runSpeed() { return sand::Params().flySpeed; }       // 默认一步挪几格
 long shakeWorst(int mode, int reach, const char** modes) {
     SandRun run;
     run.field.p.flySpeed = reach;
@@ -939,19 +944,19 @@ long shakeWorst(int mode, int reach, const char** modes) {
     return worst;
 }
 
-// 六种晃法各晃一遍（一步 1 格），每帧看的格子数不超过 30 万：量出来 1.2 万到 14 万，九成花在 12-02 就有的
-// 第 1 步「近处的窗口」上。门槛防的是换回整屏扫描那种 926 万格的退步。
-// 飞着的沙一步挪 2 到 4 格的时候飞得快，每帧落地的沙更密，找空格子的量更大（12-03 在 Mac 上量的是 20 万到 26 万格）：
-// 拿最忙的两种晃法各量一遍，一样不能超过 30 万
+// 六种晃法按默认的速度（现在一步 2 格）各晃一遍，每帧看的格子数不超过 30 万。门槛防的是换回整屏扫描那种
+// 926 万格的退步。飞着的沙一步挪几格，每帧落地的沙就多密，找空格子的量跟着涨：拿最忙的两种晃法在 1、3、4 格上
+// 也各量一遍，一样不能超过 30 万（12-03 在 Mac 上量的：1 格 13.9 万，2 格 20.5 万，3 格 25.7 万，4 格 24.8 万）
 void test_sand_shake_cost() {
     const char* modes[] = {"每帧左右换边", "每 4 帧换边", "每帧随机方向", "绕圈", "每 10 帧上下翻", "快绕圈"};
+    const int reach = runSpeed();                           // 默认的速度
     for (int mode = 0; mode < 6; ++mode) {
-        const long worst = shakeWorst(mode, 1, modes);
+        const long worst = shakeWorst(mode, reach, modes);
         printf("  「%s」最忙的一帧找空格子看了 %ld 格\n", modes[mode], worst);
         CHECK(worst < 300000);
     }
-    for (int reach = 2; reach <= 4; ++reach)
-        for (int mode : {0, 2}) CHECK(shakeWorst(mode, reach, modes) < 300000);
+    for (int other : {1, 3, 4})
+        for (int mode : {0, 2}) CHECK(shakeWorst(mode, other, modes) < 300000);
 }
 
 // 乱折腾：随机地转、晃、平放，每一下的快慢也随机。每一帧都查“能动的停着的沙都在名单上”，最后立着放好要能停稳。
