@@ -12,6 +12,7 @@
 #include "core/lineframer.h"
 #include "core/press.h"
 #include "core/sand.h"
+#include "assets/sand_wav.h"
 #include "core/textscroll.h"
 #include "core/muyu_art.h"
 
@@ -385,6 +386,46 @@ void sandCheck(const SandRun& run, int expected) {
     const int lineErrors = f.lineErrors();            // 每条线的位图（哪些格子空着）和实际一样
     if (lineErrors) printf("  有 %d 格的位图和实际对不上（位图里记着空的可不空，或者反过来）\n", lineErrors);
     CHECK(lineErrors == 0);
+}
+
+// 沙子的声音是脚本合成的 WAV。查它是 playWav 认的那种（22.05kHz、16 位、单声道、带 44 字节的文件头）、长度对得上、
+// 峰值不那么满也不太小、首尾接得上（循环点上那一步的跳变不比整段里一般的跳变大——接不上的话每转一圈「咔」一下）
+void checkSandWav(const uint8_t* wav, unsigned int len, const char* name) {
+    CHECK(len > 44);
+    const auto u32 = [wav](int at) { return wav[at] | wav[at + 1] << 8 | wav[at + 2] << 16 | static_cast<unsigned>(wav[at + 3]) << 24; };
+    const auto u16 = [wav](int at) { return wav[at] | wav[at + 1] << 8; };
+    CHECK(memcmp(wav, "RIFF", 4) == 0 && memcmp(wav + 8, "WAVEfmt ", 8) == 0);
+    CHECK(u16(20) == 1 && u16(22) == 1);                 // PCM、单声道
+    CHECK(u32(24) == 22050);                             // 采样率
+    CHECK(u16(34) == 16);                                // 16 位
+    CHECK(memcmp(wav + 36, "data", 4) == 0);
+    CHECK(static_cast<int>(u32(40)) == static_cast<int>(len) - 44);
+    const int samples = (static_cast<int>(len) - 44) / 2;
+    CHECK(samples == 22050 * 8 / 5);                     // 1.6 秒
+    std::vector<int> v(static_cast<size_t>(samples));
+    for (int i = 0; i < samples; ++i) v[static_cast<size_t>(i)] = static_cast<short>(wav[44 + 2 * i] | wav[45 + 2 * i] << 8);
+    int peak = 0;
+    long long energy = 0;
+    for (int s : v) {
+        peak = std::max(peak, std::abs(s));
+        energy += 1LL * s * s;
+    }
+    if (peak <= 32767 * 55 / 100 || peak >= 32767 * 72 / 100) printf("  %s：峰值 %d\n", name, peak);
+    CHECK(peak > 32767 * 55 / 100 && peak < 32767 * 72 / 100);
+    const double rms = std::sqrt(static_cast<double>(energy) / samples);
+    if (rms < 32767 * 0.12) printf("  %s：均方根 %.0f\n", name, rms);
+    CHECK(rms >= 32767 * 0.12);                          // 不能小得只剩几颗「嗒」
+    int biggest = 0;
+    for (int i = 1; i < samples; ++i) biggest = std::max(biggest, std::abs(v[static_cast<size_t>(i)] - v[static_cast<size_t>(i) - 1]));
+    const int seam = std::abs(v[0] - v[static_cast<size_t>(samples) - 1]);
+    if (seam > biggest) printf("  %s：循环接缝跳了 %d，整段里最大 %d\n", name, seam, biggest);
+    CHECK(seam <= biggest);
+}
+
+void test_sand_wav() {
+    checkSandWav(kSandA, kSandALen, "A 细沙");
+    checkSandWav(kSandB, kSandBLen, "B 中等");
+    checkSandWav(kSandC, kSandCLen, "C 粗沙带颗粒");
 }
 
 // 落下、颠倒：有加速、整块同时启动、散得开、落得定
@@ -1072,6 +1113,7 @@ int main() {
     test_sand_shake_cost();
     test_sand_chaos();
     test_sand_tilt();
+    test_sand_wav();
     test_lineframer();
     test_bitmap_find();
     test_bitmap_glyph();
