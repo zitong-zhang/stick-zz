@@ -120,3 +120,10 @@ firmware/tools/monitor.py            # 读串口，默认 10 秒；给个秒数�
 - 目录约定和给接手的人看的说明在 `CLAUDE.md`。
 - 设计和实做的经过在 `docs/plans/`：`2026-11-30-stick-zz-design.md` 是设计，`2026-11-30-stick-zz.md` 是实施计划（设备、Mac、协议、蓝牙 UUID、烧录参数都在里面，每个任务后面记着和计划不一样的地方）。沙子后来又改过两次，各有一份设计和计划：`2026-12-03-sand-fall-speed`（掉落加快）和 `2026-12-03-sand-sound`（沙沙声）。
 - 设备规格：<https://docs.m5stack.com/zh_CN/core/StickS3>
+
+## 许可证和致谢
+
+- 这个仓库里的代码用 [MIT 许可证](LICENSE)。
+- 固件里的字库（`firmware/zz_stick/src/assets/font_cn_12.h`）是用[缝合像素字体](https://github.com/TakWolf/fusion-pixel-font)（Fusion Pixel Font，12px 等宽简体中文）生成的点阵。它用的是 SIL Open Font License 1.1，版权声明和许可证原文在 `third_party/fusion-pixel/`。
+- 落沙的做法参考了 Adafruit 的 [PixelDust](https://github.com/adafruit/Adafruit_PixelDust)：每粒沙有自己的位置和速度。代码是照着这个思路自己写的，和原版有几处不同，写在 `firmware/zz_stick/src/core/sand.h` 的开头。
+- 编译要用的库（M5Unified、M5GFX、NimBLE-Arduino、ArduinoJson）另外安装，不在仓库里。

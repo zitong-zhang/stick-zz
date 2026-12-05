@@ -19,6 +19,7 @@ firmware/tools/                       串口监控、素材生成、编译烧录
 firmware/test/                        在 Mac 上跑的纯逻辑测试、沙子的变异测试
 mac/zz-stick-bridge/                  Mac 端蓝牙桥（Swift Package）
 docs/plans/                           设计和实施计划
+third_party/                         随代码一起分发的第三方许可证（缝合像素字体）
 tools/                                arduino-cli 等工具（不入库）
 ```
 
