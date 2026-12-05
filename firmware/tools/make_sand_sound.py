@@ -8,7 +8,8 @@
 #   A 细沙          1.2kHz 以上：1 到 8kHz 占八成，最亮，「沙沙」
 #   B 中等          0.7 到 4kHz：0.3 到 4kHz 占七成，不那么刺，「唰唰」
 #   C 粗沙带颗粒    0.5 到 3kHz，叠上随机的一颗颗短脉冲：闷一些，里面有「嗒嗒」
-# 小喇叭上的听感和 Mac 上不一样，以设备上为准。用户挑定之后只留选中的那一种（--variants）。
+# 小喇叭上的听感和 Mac 上不一样，以设备上为准。2026-12-04 用户在设备上把九个组合（三种音色 × 轻、中、响）都听了，
+# 挑了 A 最轻的一档。所以默认只出 A，数组叫 kSandWav；要再试听别的就 --variants A,B,C，数组叫 kSandA、kSandB、kSandC。
 import argparse
 import math
 import os
@@ -139,15 +140,17 @@ def emit(path, chunks):
 
 def main():
     parser = argparse.ArgumentParser(description="合成沙子的沙沙声，生成 sand_wav.h")
-    parser.add_argument("--variants", default="A,B,C", help="要哪几种音色，逗号隔开（A、B、C）")
+    parser.add_argument("--variants", default="A", help="要哪几种音色，逗号隔开（A、B、C）；只出一种时数组叫 kSandWav")
     parser.add_argument("--out", default=DEFAULT_OUT, help="输出的头文件路径")
     parser.add_argument("--no-wav", action="store_true", help="不另存 WAV")
     args = parser.parse_args()
+    keys = [k.strip().upper() for k in args.variants.split(",") if k.strip()]
     chunks = []
-    for key in [k.strip().upper() for k in args.variants.split(",") if k.strip()]:
+    for key in keys:
         what, hp, hp_times, lp, lp_times, crackle = VARIANTS[key]
         data = wav_bytes(synth(hp, hp_times, lp, lp_times, crackle), RATE)
-        chunks.append((f"kSand{key}", f"音色 {key} {what}（高通 {hp:.0f}Hz、低通 {lp:.0f}Hz）", data))
+        name = "kSandWav" if len(keys) == 1 else f"kSand{key}"
+        chunks.append((name, f"音色 {key} {what}（高通 {hp:.0f}Hz、低通 {lp:.0f}Hz）", data))
         if not args.no_wav:
             os.makedirs(DEFAULT_WAV_DIR, exist_ok=True)
             with open(os.path.join(DEFAULT_WAV_DIR, f"sand_{key}.wav"), "wb") as f:

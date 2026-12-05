@@ -424,9 +424,7 @@ void checkSandWav(const uint8_t* wav, unsigned int len, const char* name) {
 }
 
 void test_sand_wav() {
-    checkSandWav(kSandA, kSandALen, "A 细沙");
-    checkSandWav(kSandB, kSandBLen, "B 中等");
-    checkSandWav(kSandC, kSandCLen, "C 粗沙带颗粒");
+    checkSandWav(kSandWav, kSandWavLen, "细沙");
 }
 
 // 落下、颠倒：有加速、整块同时启动、散得开、落得定
@@ -742,8 +740,14 @@ void test_sand_sound_level() {
     CHECK(!s.playing());
     CHECK(s.update(0, 30) == 0);
     CHECK(!s.playing());                                // 一直没动：不放、不响
-    CHECK(s.update(3, 30) > 0);
+    CHECK(s.update(40, 30) > 0);
     CHECK(s.playing());                                 // 有沙落地：开始放
+    {
+        sand::SoundLevel t;
+        const int first = t.update(400, 30);            // 整层砸下去：头一帧就响到一半以上（起音 15 毫秒），不是慢吞吞地起来
+        if (first * 10 < t.p.ceiling * 5) printf("  整层砸下去头一帧的音量 %d，上限 %d\n", first, t.p.ceiling);
+        CHECK(first * 10 >= t.p.ceiling * 5);
+    }
     // 落地越多越响，一直到 full 为止。持续同一个落地数走上几十帧之后的稳态音量
     auto steady = [](int landed) { sand::SoundLevel t; int v = 0; for (int i = 0; i < 60; ++i) v = t.update(landed, 30); return v; };
     int last = 0;

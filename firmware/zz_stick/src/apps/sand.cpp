@@ -13,7 +13,9 @@
 // 下次进来重新铺一屏。不然切回 zz 对讲之后，它处理蓝牙消息的内存就被沙子占着
 //
 // 声音：一段能无缝循环的沙沙声（assets/sand_wav.h，tools/make_sand_sound.py 生成）在扬声器的第 7 路上循环放，
-// 每帧按这一帧落地的沙粒数调这一路的音量（core/sand_sound.h），静下来半秒就停。在空中的沙不出声，落到底才响
+// 每帧按这一帧落地的沙粒数调这一路的音量（core/sand_sound.h），静下来半秒就停。在空中的沙不出声，落到底才响。
+// 音色（细沙）和音量（最轻的一档，上限 90）是 2026-12-04 用户在设备上从九个组合里挑的。
+// 加了声音每帧的耗时只多 4% 以内（12-03 真机上量过：同一个种子先不放声音跑一遍、再放着跑一遍）
 //
 // 怎么画在 sand_screen：整块屏幕先画在内存画布上，只把变了的格子写进去，再整块推到屏幕。
 // 一帧走了 3 步，要报告的是“上次报告之后变了的格子”，不是“最后一步变了的格子”（见 core/sand.h 的 reportChanges）。
@@ -118,7 +120,7 @@ void sandSoundTick(uint32_t now, int landed) {
     const uint8_t volume = g_sound.update(landed, frameMs);
     if (g_sound.playing()) {
         M5.Speaker.setChannelVolume(kSoundChannel, volume);
-        if (!wasPlaying) M5.Speaker.playWav(kSandA, kSandALen, 0, kSoundChannel);   // 重复次数给 0：一直循环
+        if (!wasPlaying) M5.Speaker.playWav(kSandWav, kSandWavLen, 0, kSoundChannel);   // 重复次数给 0：一直循环
     } else if (wasPlaying) {
         M5.Speaker.stop(kSoundChannel);        // 静了一阵了，把这一路停掉，后台不用再白 mix 一路静音
     }
